@@ -2015,6 +2015,176 @@ jobs:
                   make_clock_editor()
                   print("Đồng hồ màn khoá: sửa Flip cards, thêm 6 kiểu mới (font cao/tròn nhúng sẵn, kính Liquid Glass), chỉnh cỡ và vị trí.", flush=True)
               ran += 1
+          def make_bass_haptics():
+              # Rung theo bass: lọc dải trầm ngay trên PCM đang phát, hẹn giờ rung khớp với lúc tiếng ra loa.
+              root = os.path.join("app", "src", "main", "java", "com", "music", "bitchord")
+              def edit(path, pairs):
+                  t = open(path, encoding="utf8").read()
+                  for old, new in pairs:
+                      if t.count(old) != 1:
+                          sys.exit(f"::error::Rung theo bass: {path} có {t.count(old)} chỗ khớp với {old[:50]!r} (cần đúng 1).")
+                      t = t.replace(old, new)
+                  open(path, "w", encoding="utf8").write(t)
+              open(os.path.join(root, "playback", "audio", "BassHaptics.kt"), "w", encoding="utf8").write(r'''package com.music.bitchord.playback.audio
+
+          import android.content.Context
+          import android.content.SharedPreferences
+          import android.media.AudioAttributes
+          import android.os.Build
+          import android.os.Handler
+          import android.os.HandlerThread
+          import android.os.VibrationAttributes
+          import android.os.VibrationEffect
+          import android.os.Vibrator
+          import android.os.VibratorManager
+          import kotlinx.coroutines.flow.MutableStateFlow
+          import kotlin.math.PI
+          import kotlin.math.exp
+          import kotlin.math.sqrt
+
+          object BassHaptics {
+              val enabled = MutableStateFlow(false)
+              private var prefs: SharedPreferences? = null
+              private var vibrator: Vibrator? = null
+              private val handler by lazy { Handler(HandlerThread("bass-haptics").apply { start() }.looper) }
+              private var low1 = 0f
+              private var low2 = 0f
+              private var sum = 0f
+              private var count = 0
+              private var average = 0f
+              private var sinceMs = 1000
+
+              @Suppress("DEPRECATION")
+              fun init(context: Context) {
+                  if (prefs != null) return
+                  val app = context.applicationContext
+                  vibrator = if (Build.VERSION.SDK_INT >= 31) {
+                      app.getSystemService(VibratorManager::class.java)?.defaultVibrator
+                  } else {
+                      app.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+                  }
+                  val stored = app.getSharedPreferences("bass_haptics", Context.MODE_PRIVATE)
+                  enabled.value = stored.getBoolean("enabled", false)
+                  prefs = stored
+              }
+
+              fun setEnabled(on: Boolean) {
+                  if (!on) stop()
+                  enabled.value = on
+                  prefs?.edit()?.putBoolean("enabled", on)?.apply()
+              }
+
+              fun stop() {
+                  if (!enabled.value) return
+                  handler.removeCallbacksAndMessages(null)
+                  vibrator?.cancel()
+              }
+
+              /** [delayUs]: how long until the first of these frames is heard. */
+              fun feed(samples: FloatArray, frames: Int, channels: Int, sampleRate: Int, delayUs: Long) {
+                  if (!enabled.value || sampleRate <= 0 || delayUs !in -100_000L..3_000_000L) return
+                  val k = 1f - exp(-2f * PI.toFloat() * 150f / sampleRate)
+                  val window = sampleRate / 50
+                  for (frame in 0 until frames) {
+                      var mono = 0f
+                      for (c in 0 until channels) mono += samples[frame * channels + c]
+                      low1 += k * (mono / channels - low1)
+                      low2 += k * (low1 - low2)
+                      sum += low2 * low2
+                      if (++count < window) continue
+                      val level = sqrt(sum / count)
+                      sum = 0f
+                      count = 0
+                      sinceMs += 20
+                      val hit = level > 0.06f && level > average * 1.4f && sinceMs >= 120
+                      average += 0.08f * (level - average)
+                      if (!hit) continue
+                      sinceMs = 0
+                      val strength = (level / 0.35f).coerceIn(0f, 1f)
+                      val wait = (delayUs / 1000 + frame * 1000L / sampleRate).coerceAtLeast(0L)
+                      handler.postDelayed({ buzz(strength) }, wait)
+                  }
+              }
+
+              @Suppress("DEPRECATION")
+              private fun buzz(strength: Float) {
+                  val motor = vibrator ?: return
+                  if (!enabled.value) return
+                  val effect = if (motor.hasAmplitudeControl()) {
+                      VibrationEffect.createOneShot(40L, (60 + 195 * strength).toInt())
+                  } else {
+                      VibrationEffect.createOneShot((15 + 30 * strength).toLong(), VibrationEffect.DEFAULT_AMPLITUDE)
+                  }
+                  runCatching {
+                      if (Build.VERSION.SDK_INT >= 33) {
+                          motor.vibrate(effect, VibrationAttributes.createForUsage(VibrationAttributes.USAGE_MEDIA))
+                      } else {
+                          motor.vibrate(effect, AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).build())
+                      }
+                  }
+              }
+          }
+          ''')
+              helper = '''    private var bassPosUs = C.TIME_UNSET
+              private var bassPosNanos = 0L
+
+              private fun feedBass(blockTimeUs: Long) {
+                  if (!isAudible() || blockTimeUs == C.TIME_UNSET || bassPosUs == C.TIME_UNSET) return
+                  val heardUs = bassPosUs + (System.nanoTime() - bassPosNanos) / 1000
+                  BassHaptics.feed(audioBlock.samples, audioBlock.frameCount, audioBlock.channelCount, configuredSampleRate, blockTimeUs - heardUs)
+              }
+
+              private fun stopBass() {
+                  bassPosUs = C.TIME_UNSET
+                  if (isAudible()) BassHaptics.stop()
+              }
+
+              override fun pause() {
+                  stopBass()
+                  super.pause()
+              }
+
+          '''
+              a = "val blockTimeUs = advanceTimestamp(presentationTimeUs, framesEmittedForInput)\n"
+              b = "val blockUs = loopNextUs\n"
+              c = "val position = delegatePosition - delegateOffsetUs\n"
+              edit(os.path.join(root, "playback", "audio", "PrecisionAudioSink.kt"), [
+                  (a, a + "            feedBass(blockTimeUs)\n"),
+                  (b, b + "            feedBass(blockUs)\n"),
+                  (c, c + "        bassPosUs = position\n        bassPosNanos = System.nanoTime()\n"),
+                  ("    override fun flush() {\n", helper + "    override fun flush() {\n        stopBass()\n"),
+                  ("    override fun reset() {\n", "    override fun reset() {\n        stopBass()\n"),
+              ])
+              d = "val dspChain = DspChain(spatial, equalizer, transition, loudness)\n"
+              imp = "import com.music.bitchord.playback.audio.DspChain\n"
+              new_imp = "import com.music.bitchord.playback.audio.BassHaptics\n"
+              edit(os.path.join(root, "playback", "PlaybackService.kt"), [
+                  (imp, new_imp + imp),
+                  (d, d + "            com.music.bitchord.playback.audio.BassHaptics.init(context)\n"),
+              ])
+              row = '''            row("Rung theo bass", "bass", "haptic", "vibrate", "rung") {
+                          BassHaptics.init(LocalContext.current)
+                          val bassOn by BassHaptics.enabled.collectAsStateWithLifecycle()
+                          BypassedByBitPerfect(bitPerfectReady) {
+                              SettingsRow(
+                                  icon = SfIcons.Tune,
+                                  title = "Rung theo bass",
+                                  subtitle = "Điện thoại rung theo tiếng trầm khi đang mở app",
+                                  trailing = { IosSwitch(checked = bassOn, onCheckedChange = BassHaptics::setEnabled) },
+                                  onClick = { BassHaptics.setEnabled(!bassOn) },
+                              )
+                          }
+                      }
+          '''
+              eq = "            val equalizerTitle = stringResource(R.string.equalizer)\n"
+              sw = "import com.music.bitchord.ui.components.IosSwitch\n"
+              edit(os.path.join(root, "ui", "screens", "SettingsSheet.kt"), [
+                  (sw, new_imp + sw),
+                  (eq, row + eq),
+              ])
+              print("Đã thêm Rung theo bass.", flush=True)
+
+          make_bass_haptics()
           if INPUTS["host_automix_models"] == "true":
               host_models_url()
           if PORT:
@@ -3490,6 +3660,7 @@ jobs:
           check "Prompt xưng hô tiếng Việt" "$LT" "GEMINI_CONTEXT_INSTRUCTION"
           if [ "$STEM_SEP" = "true" ]; then check "Tách giọng" "native/analyzer/stem_separation.cpp"; fi
           check "Màn khoá" "$L/LockScreenActivity.kt"
+          check "Rung theo bass" "app/src/main/java/com/music/bitchord/playback/audio/BassHaptics.kt" "object BassHaptics"
           if [ "$LOCKSCREEN_V2" = "true" ]; then check "Màn khoá v2 Liquid Glass" "$L/LockGlass.kt"; fi
           if [ "$LOCKSCREEN_V2" = "true" ] && [ "$CANVAS_FIT" = "true" ]; then check "Ảnh bìa động đúng tỉ lệ" "$L/LockScreenActivity.kt" "LockClipFeather"; fi
           AM=app/src/main/java/com/music/bitchord/playback/smart/AutomixModels.kt
