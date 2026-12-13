@@ -1,0 +1,30 @@
+name: Sync to Bit-dev test
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: src
+      - uses: actions/checkout@v4
+        with:
+          repository: micdeptrai-bit/Bit-dev
+          ref: main
+          token: ${{ secrets.SYNC_TOKEN }}
+          path: dest
+      - run: |
+          # 1. Chép code, giữ nguyên thư mục .github của Bit-dev
+          rsync -a --delete --exclude='.git' --exclude='.github' src/ dest/
+          # 2. Chép thêm file workflow (không xóa file nào bên Bit-dev, bỏ qua sync.yml và clean.yml)
+          mkdir -p dest/.github/workflows
+          rsync -a --exclude='sync.yml' --exclude='clean.yml' src/.github/workflows/ dest/.github/workflows/
+          cd dest
+          git config user.name "github-actions"
+          git config user.email "actions@github.com"
+          git add -A
+          git diff --cached --quiet || git commit -m "Sync from Test-Bit-dev"
+          git push origin HEAD:test --force
