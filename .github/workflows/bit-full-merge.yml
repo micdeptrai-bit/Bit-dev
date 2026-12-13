@@ -2016,13 +2016,13 @@ jobs:
                   print("Đồng hồ màn khoá: sửa Flip cards, thêm 6 kiểu mới (font cao/tròn nhúng sẵn, kính Liquid Glass), chỉnh cỡ và vị trí.", flush=True)
               ran += 1
           def make_bass_haptics():
-              # Rung theo bass: lọc dải trầm ngay trên PCM đang phát, hẹn giờ rung khớp với lúc tiếng ra loa.
+              # Bass haptics: find kicks in the PCM before it is heard, then fire each pulse off the real playback position.
               root = os.path.join("app", "src", "main", "java", "com", "music", "bitchord")
               def edit(path, pairs):
                   t = open(path, encoding="utf8").read()
                   for old, new in pairs:
                       if t.count(old) != 1:
-                          sys.exit(f"::error::Rung theo bass: {path} có {t.count(old)} chỗ khớp với {old[:50]!r} (cần đúng 1).")
+                          sys.exit(f"::error::Bass haptics: {path} has {t.count(old)} matches for {old[:50]!r} (expected exactly 1).")
                       t = t.replace(old, new)
                   open(path, "w", encoding="utf8").write(t)
               open(os.path.join(root, "playback", "audio", "BassHaptics.kt"), "w", encoding="utf8").write(r'''package com.music.bitchord.playback.audio
@@ -2033,26 +2033,33 @@ jobs:
           import android.os.Build
           import android.os.Handler
           import android.os.HandlerThread
+          import android.os.SystemClock
           import android.os.VibrationAttributes
           import android.os.VibrationEffect
           import android.os.Vibrator
           import android.os.VibratorManager
           import kotlinx.coroutines.flow.MutableStateFlow
           import kotlin.math.PI
-          import kotlin.math.exp
+          import kotlin.math.abs
+          import kotlin.math.cos
+          import kotlin.math.max
+          import kotlin.math.roundToInt
+          import kotlin.math.sin
           import kotlin.math.sqrt
 
+          /** Settings and vibration motor. Beat detection lives in [BassHapticTrack]. */
           object BassHaptics {
+              const val MIN_INTENSITY = 10
+              const val MAX_INTENSITY = 100
+              private const val DEFAULT_INTENSITY = 70
+              private const val PREVIEW_GAP_MS = 150L
+
               val enabled = MutableStateFlow(false)
+              val intensity = MutableStateFlow(DEFAULT_INTENSITY)
               private var prefs: SharedPreferences? = null
               private var vibrator: Vibrator? = null
-              private val handler by lazy { Handler(HandlerThread("bass-haptics").apply { start() }.looper) }
-              private var low1 = 0f
-              private var low2 = 0f
-              private var sum = 0f
-              private var count = 0
-              private var average = 0f
-              private var sinceMs = 1000
+              private var lastPreviewMs = 0L
+              internal val handler by lazy { Handler(HandlerThread("bass-haptics").apply { start() }.looper) }
 
               @Suppress("DEPRECATION")
               fun init(context: Context) {
@@ -2065,55 +2072,60 @@ jobs:
                   }
                   val stored = app.getSharedPreferences("bass_haptics", Context.MODE_PRIVATE)
                   enabled.value = stored.getBoolean("enabled", false)
+                  intensity.value = stored.getInt("intensity", DEFAULT_INTENSITY).coerceIn(MIN_INTENSITY, MAX_INTENSITY)
                   prefs = stored
               }
 
               fun setEnabled(on: Boolean) {
-                  if (!on) stop()
                   enabled.value = on
+                  if (!on) cancel()
                   prefs?.edit()?.putBoolean("enabled", on)?.apply()
               }
 
-              fun stop() {
-                  if (!enabled.value) return
-                  handler.removeCallbacksAndMessages(null)
-                  vibrator?.cancel()
-              }
-
-              /** [delayUs]: how long until the first of these frames is heard. */
-              fun feed(samples: FloatArray, frames: Int, channels: Int, sampleRate: Int, delayUs: Long) {
-                  if (!enabled.value || sampleRate <= 0 || delayUs !in -100_000L..3_000_000L) return
-                  val k = 1f - exp(-2f * PI.toFloat() * 150f / sampleRate)
-                  val window = sampleRate / 50
-                  for (frame in 0 until frames) {
-                      var mono = 0f
-                      for (c in 0 until channels) mono += samples[frame * channels + c]
-                      low1 += k * (mono / channels - low1)
-                      low2 += k * (low1 - low2)
-                      sum += low2 * low2
-                      if (++count < window) continue
-                      val level = sqrt(sum / count)
-                      sum = 0f
-                      count = 0
-                      sinceMs += 20
-                      val hit = level > 0.06f && level > average * 1.4f && sinceMs >= 120
-                      average += 0.08f * (level - average)
-                      if (!hit) continue
-                      sinceMs = 0
-                      val strength = (level / 0.35f).coerceIn(0f, 1f)
-                      val wait = (delayUs / 1000 + frame * 1000L / sampleRate).coerceAtLeast(0L)
-                      handler.postDelayed({ buzz(strength) }, wait)
+              /** Saves the strength and plays a sample pulse so it can be felt while dragging. */
+              fun setIntensity(percent: Int) {
+                  val value = percent.coerceIn(MIN_INTENSITY, MAX_INTENSITY)
+                  if (value == intensity.value) return
+                  intensity.value = value
+                  prefs?.edit()?.putInt("intensity", value)?.apply()
+                  val now = SystemClock.elapsedRealtime()
+                  if (enabled.value && now - lastPreviewMs >= PREVIEW_GAP_MS) {
+                      lastPreviewMs = now
+                      handler.post { pulse(0.8f, 50) }
                   }
               }
 
+              internal fun cancel() {
+                  vibrator?.cancel()
+              }
+
               @Suppress("DEPRECATION")
-              private fun buzz(strength: Float) {
+              internal fun pulse(strength: Float, durationMs: Int) {
                   val motor = vibrator ?: return
                   if (!enabled.value) return
+                  val scale = intensity.value / 100f
                   val effect = if (motor.hasAmplitudeControl()) {
-                      VibrationEffect.createOneShot(40L, (60 + 195 * strength).toInt())
+                      // A sharp hit followed by a softer tail that lasts as long as the bass does.
+                      val amplitude = (scale * (70 + 185 * strength)).roundToInt().coerceIn(1, 255)
+                      val tail = (durationMs - 22).coerceAtLeast(8).toLong()
+                      VibrationEffect.createWaveform(
+                          longArrayOf(22L, tail),
+                          intArrayOf(amplitude, (amplitude * 0.45f).roundToInt().coerceAtLeast(1)),
+                          -1,
+                      )
+                  } else if (Build.VERSION.SDK_INT >= 30 &&
+                      motor.areAllPrimitivesSupported(VibrationEffect.Composition.PRIMITIVE_CLICK)
+                  ) {
+                      VibrationEffect.startComposition()
+                          .addPrimitive(
+                              VibrationEffect.Composition.PRIMITIVE_CLICK,
+                              (scale * (0.35f + 0.65f * strength)).coerceIn(0.01f, 1f),
+                          )
+                          .compose()
                   } else {
-                      VibrationEffect.createOneShot((15 + 30 * strength).toLong(), VibrationEffect.DEFAULT_AMPLITUDE)
+                      // On/off motors: intensity can only change how long they run.
+                      val length = (durationMs * (0.2f + 0.8f * scale) * (0.5f + 0.5f * strength)).toLong()
+                      VibrationEffect.createOneShot(length.coerceAtLeast(8L), VibrationEffect.DEFAULT_AMPLITUDE)
                   }
                   runCatching {
                       if (Build.VERSION.SDK_INT >= 33) {
@@ -2124,23 +2136,242 @@ jobs:
                   }
               }
           }
-          ''')
-              helper = '''    private var bassPosUs = C.TIME_UNSET
-              private var bassPosNanos = 0L
 
-              private fun feedBass(blockTimeUs: Long) {
-                  if (!isAudible() || blockTimeUs == C.TIME_UNSET || bassPosUs == C.TIME_UNSET) return
-                  val heardUs = bassPosUs + (System.nanoTime() - bassPosNanos) / 1000
-                  BassHaptics.feed(audioBlock.samples, audioBlock.frameCount, audioBlock.channelCount, configuredSampleRate, blockTimeUs - heardUs)
+          /** Second order Butterworth low-pass or high-pass filter. */
+          private class Biquad(private val highPass: Boolean, private val cutoffHz: Double) {
+              private var b0 = 0.0
+              private var b1 = 0.0
+              private var b2 = 0.0
+              private var a1 = 0.0
+              private var a2 = 0.0
+              private var z1 = 0.0
+              private var z2 = 0.0
+
+              fun configure(sampleRate: Int) {
+                  val w = 2.0 * PI * cutoffHz / sampleRate
+                  val alpha = sin(w) / sqrt(2.0)
+                  val c = cos(w)
+                  val a0 = 1.0 + alpha
+                  b0 = (if (highPass) 1.0 + c else 1.0 - c) / 2.0 / a0
+                  b1 = (if (highPass) -(1.0 + c) else 1.0 - c) / a0
+                  b2 = b0
+                  a1 = -2.0 * c / a0
+                  a2 = (1.0 - alpha) / a0
+                  z1 = 0.0
+                  z2 = 0.0
               }
 
-              private fun stopBass() {
-                  bassPosUs = C.TIME_UNSET
-                  if (isAudible()) BassHaptics.stop()
+              fun process(x: Double): Double {
+                  val y = b0 * x + z1
+                  z1 = b1 * x - a1 * y + z2
+                  z2 = b2 * x - a2 * y
+                  return y
+              }
+          }
+
+          /**
+           * One per audio sink, so the two players of a crossfade never mix their beats.
+           * Audio is analysed ahead of the speaker; hits wait in a queue keyed by media
+           * time and fire when the playback position reaches them.
+           */
+          class BassHapticTrack(private val isAudible: () -> Boolean) {
+              private class Hit(val timeUs: Long) {
+                  @Volatile var strength = 0f
+                  @Volatile var durationMs = 30
+              }
+
+              private val lock = Any()
+              private val hits = ArrayDeque<Hit>()
+              private var positionUs = UNSET
+              private var positionNanos = 0L
+              private var paused = false
+              private var scheduled = false
+              private val tick = Runnable { fire() }
+
+              private val highPass = Biquad(true, 35.0)
+              private val lowPass = Biquad(false, 140.0)
+              private var rate = 0
+              private var nextBlockUs = UNSET
+              private val window = DoubleArray(3)
+              private var windowAt = 0
+              private var sum = 0.0
+              private var count = 0
+              private var previous = 0f
+              private var older = 0f
+              private var peak = 0f
+              private var riseMean = 0f
+              private var riseDeviation = 0f
+              private var sinceHitMs = 1000
+              private var current: Hit? = null
+              private var currentLevel = 0f
+              private var currentHops = 0
+
+              fun analyze(samples: FloatArray, frames: Int, channels: Int, sampleRate: Int, blockTimeUs: Long) {
+                  if (!BassHaptics.enabled.value || sampleRate <= 0 || channels <= 0) {
+                      nextBlockUs = UNSET
+                      return
+                  }
+                  // Start over after a gap or a format change.
+                  if (sampleRate != rate || nextBlockUs == UNSET || abs(blockTimeUs - nextBlockUs) > 100_000L) {
+                      synchronized(lock) { hits.clear() }
+                      restart(sampleRate)
+                  }
+                  nextBlockUs = blockTimeUs + frames * 1_000_000L / sampleRate
+                  val hop = sampleRate / 100
+                  for (frame in 0 until frames) {
+                      var mono = 0f
+                      for (c in 0 until channels) mono += samples[frame * channels + c]
+                      val bass = lowPass.process(highPass.process((mono / channels).toDouble()))
+                      sum += bass * bass
+                      if (++count < hop) continue
+                      window[windowAt] = sum
+                      windowAt = (windowAt + 1) % window.size
+                      sum = 0.0
+                      count = 0
+                      val level = sqrt((window[0] + window[1] + window[2]) / (3 * hop)).toFloat()
+                      onLevel(level, blockTimeUs + (frame + 1 - hop) * 1_000_000L / sampleRate)
+                  }
+              }
+
+              /** Called every 10 ms of audio with the current bass level. */
+              private fun onLevel(level: Float, timeUs: Long) {
+                  val rise = max(0f, level - older)
+                  older = previous
+                  previous = level
+                  // Recent peak: makes detection work the same on quiet and loud masters.
+                  peak = max(level, peak * 0.997f)
+                  sinceHitMs += 10
+
+                  current?.let { hit ->
+                      currentHops++
+                      if (currentHops <= 4) currentLevel = max(currentLevel, level)
+                      hit.strength = strengthOf(currentLevel)
+                      if (currentHops <= 14 && level > currentLevel * 0.65f) {
+                          hit.durationMs = max(30, currentHops * 10)
+                      } else if (currentHops > 4) {
+                          current = null
+                      }
+                  }
+
+                  // The bar adapts to the song: busy bass lines need a bigger jump to count.
+                  val threshold = max(riseMean + 1.8f * riseDeviation, peak * 0.12f)
+                  val isHit = sinceHitMs >= 110 && rise > threshold && level > max(0.025f, peak * 0.4f)
+                  riseMean += 0.02f * (rise - riseMean)
+                  riseDeviation += 0.02f * (abs(rise - riseMean) - riseDeviation)
+                  if (!isHit) return
+
+                  sinceHitMs = 0
+                  val hit = Hit(timeUs)
+                  hit.strength = strengthOf(level)
+                  current = hit
+                  currentLevel = level
+                  currentHops = 0
+                  synchronized(lock) {
+                      if (hits.size >= 256) hits.removeFirst()
+                      hits.addLast(hit)
+                  }
+              }
+
+              private fun strengthOf(level: Float): Float {
+                  val relative = ((level / max(peak, 0.001f) - 0.4f) / 0.6f).coerceIn(0f, 1f)
+                  val absolute = (level / 0.3f).coerceIn(0f, 1f)
+                  return 0.7f * relative + 0.3f * absolute
+              }
+
+              private fun restart(sampleRate: Int) {
+                  rate = sampleRate
+                  highPass.configure(sampleRate)
+                  lowPass.configure(sampleRate)
+                  window.fill(0.0)
+                  windowAt = 0
+                  sum = 0.0
+                  count = 0
+                  previous = 0f
+                  older = 0f
+                  peak = 0f
+                  riseMean = 0f
+                  riseDeviation = 0f
+                  sinceHitMs = 1000
+                  current = null
+              }
+
+              /** The playback position, in the same timebase as the analysed blocks. */
+              fun clock(position: Long) {
+                  synchronized(lock) {
+                      // A position that stops moving goes stale, so nothing fires while buffering.
+                      if (position != positionUs) {
+                          positionUs = position
+                          positionNanos = System.nanoTime()
+                      }
+                      if (!scheduled && !paused && hits.isNotEmpty()) {
+                          scheduled = true
+                          BassHaptics.handler.post(tick)
+                      }
+                  }
+              }
+
+              fun play() {
+                  synchronized(lock) { paused = false }
+              }
+
+              /** Queued hits are kept: that audio is still buffered and plays on resume. */
+              fun pause() {
+                  synchronized(lock) { paused = true }
+                  if (BassHaptics.enabled.value && isAudible()) BassHaptics.cancel()
+              }
+
+              fun reset() {
+                  synchronized(lock) {
+                      hits.clear()
+                      positionUs = UNSET
+                  }
+                  nextBlockUs = UNSET
+                  if (BassHaptics.enabled.value && isAudible()) BassHaptics.cancel()
+              }
+
+              private fun fire() {
+                  var due: Hit? = null
+                  synchronized(lock) {
+                      scheduled = false
+                      if (!BassHaptics.enabled.value) hits.clear()
+                      val age = System.nanoTime() - positionNanos
+                      if (paused || positionUs == UNSET || age > STALE_NANOS) return@synchronized
+                      val heard = positionUs + age / 1000 + MOTOR_LEAD_US
+                      while (hits.isNotEmpty() && hits.first().timeUs <= heard + 3_000L) {
+                          val hit = hits.removeFirst()
+                          if (heard - hit.timeUs <= LATE_LIMIT_US) due = hit
+                      }
+                      hits.firstOrNull()?.let {
+                          scheduled = true
+                          BassHaptics.handler.postDelayed(tick, ((it.timeUs - heard) / 1000).coerceIn(3L, 30L))
+                      }
+                  }
+                  due?.let { if (isAudible()) BassHaptics.pulse(it.strength, it.durationMs) }
+              }
+
+              private companion object {
+                  const val UNSET = Long.MIN_VALUE
+                  const val STALE_NANOS = 400_000_000L
+                  /** Motors need a moment to spin up. */
+                  const val MOTOR_LEAD_US = 15_000L
+                  const val LATE_LIMIT_US = 80_000L
+              }
+          }
+          ''')
+              helper = '''    private val bassHaptics = BassHapticTrack { isAudible() }
+
+              private fun feedBass(blockTimeUs: Long) {
+                  if (blockTimeUs == C.TIME_UNSET) return
+                  bassHaptics.analyze(audioBlock.samples, audioBlock.frameCount, audioBlock.channelCount, configuredSampleRate, blockTimeUs)
+              }
+
+              override fun play() {
+                  bassHaptics.play()
+                  super.play()
               }
 
               override fun pause() {
-                  stopBass()
+                  bassHaptics.pause()
                   super.pause()
               }
 
@@ -2151,9 +2382,9 @@ jobs:
               edit(os.path.join(root, "playback", "audio", "PrecisionAudioSink.kt"), [
                   (a, a + "            feedBass(blockTimeUs)\n"),
                   (b, b + "            feedBass(blockUs)\n"),
-                  (c, c + "        bassPosUs = position\n        bassPosNanos = System.nanoTime()\n"),
-                  ("    override fun flush() {\n", helper + "    override fun flush() {\n        stopBass()\n"),
-                  ("    override fun reset() {\n", "    override fun reset() {\n        stopBass()\n"),
+                  (c, c + "        bassHaptics.clock(position)\n"),
+                  ("    override fun flush() {\n", helper + "    override fun flush() {\n        bassHaptics.reset()\n"),
+                  ("    override fun reset() {\n", "    override fun reset() {\n        bassHaptics.reset()\n"),
               ])
               d = "val dspChain = DspChain(spatial, equalizer, transition, loudness)\n"
               imp = "import com.music.bitchord.playback.audio.DspChain\n"
@@ -2162,17 +2393,29 @@ jobs:
                   (imp, new_imp + imp),
                   (d, d + "            com.music.bitchord.playback.audio.BassHaptics.init(context)\n"),
               ])
-              row = '''            row("Rung theo bass", "bass", "haptic", "vibrate", "rung") {
+              row = '''            row("Bass haptics", "bass", "haptic", "vibrate", "vibration", "intensity") {
                           BassHaptics.init(LocalContext.current)
                           val bassOn by BassHaptics.enabled.collectAsStateWithLifecycle()
+                          val bassLevel by BassHaptics.intensity.collectAsStateWithLifecycle()
                           BypassedByBitPerfect(bitPerfectReady) {
                               SettingsRow(
                                   icon = SfIcons.Tune,
-                                  title = "Rung theo bass",
-                                  subtitle = "Điện thoại rung theo tiếng trầm khi đang mở app",
+                                  title = "Bass haptics",
+                                  subtitle = "Vibrate with kicks and bass while the app is open",
                                   trailing = { IosSwitch(checked = bassOn, onCheckedChange = BassHaptics::setEnabled) },
                                   onClick = { BassHaptics.setEnabled(!bassOn) },
                               )
+                              if (bassOn) {
+                                  SliderRow(
+                                      icon = SfIcons.Tune,
+                                      title = "Vibration intensity",
+                                      value = "$bassLevel%",
+                                      sliderValue = bassLevel.toFloat(),
+                                      onSliderValue = { BassHaptics.setIntensity(it.roundToInt()) },
+                                      valueRange = BassHaptics.MIN_INTENSITY.toFloat()..BassHaptics.MAX_INTENSITY.toFloat(),
+                                      steps = 17,
+                                  )
+                              }
                           }
                       }
           '''
@@ -2182,7 +2425,7 @@ jobs:
                   (sw, new_imp + sw),
                   (eq, row + eq),
               ])
-              print("Đã thêm Rung theo bass.", flush=True)
+              print("Added Bass haptics.", flush=True)
 
           make_bass_haptics()
           if INPUTS["host_automix_models"] == "true":
@@ -3660,7 +3903,8 @@ jobs:
           check "Prompt xưng hô tiếng Việt" "$LT" "GEMINI_CONTEXT_INSTRUCTION"
           if [ "$STEM_SEP" = "true" ]; then check "Tách giọng" "native/analyzer/stem_separation.cpp"; fi
           check "Màn khoá" "$L/LockScreenActivity.kt"
-          check "Rung theo bass" "app/src/main/java/com/music/bitchord/playback/audio/BassHaptics.kt" "object BassHaptics"
+          check "Bass haptics" "app/src/main/java/com/music/bitchord/playback/audio/BassHaptics.kt" "class BassHapticTrack"
+          check "Bass haptics: intensity slider" "app/src/main/java/com/music/bitchord/ui/screens/SettingsSheet.kt" "BassHaptics.setIntensity"
           if [ "$LOCKSCREEN_V2" = "true" ]; then check "Màn khoá v2 Liquid Glass" "$L/LockGlass.kt"; fi
           if [ "$LOCKSCREEN_V2" = "true" ] && [ "$CANVAS_FIT" = "true" ]; then check "Ảnh bìa động đúng tỉ lệ" "$L/LockScreenActivity.kt" "LockClipFeather"; fi
           AM=app/src/main/java/com/music/bitchord/playback/smart/AutomixModels.kt
