@@ -32,6 +32,10 @@ name: Gộp tất cả tính năng - Automix chỉnh tay + không đổi tốc �
 on:
   workflow_dispatch:
     inputs:
+      sync_upstream:
+        description: "Gộp BitChord 1.11 vào lúc build (Android TV giữ bản cũ). Tắt = build bản 1.10 như trước. Bỏ qua khi có source_ref"
+        type: boolean
+        default: true
       source_ref:
         description: "Nhánh hoặc commit làm gốc source. Để TRỐNG = main hiện tại (upstream 1.10, patch được port tự động). Muốn build bản 1.9.1 cũ thì điền 6940714054eb3727b760b978dc857ebfe3c41215"
         type: string
@@ -3865,6 +3869,378 @@ jobs:
           REPLAY_PPT_PY
           python3 "$RUNNER_TEMP/replay_ppt_patch.py"
 
+      - name: Sync BitChord 1.11 (gộp 3 chiều, giữ Android TV cũ)
+        if: ${{ inputs.sync_upstream && inputs.source_ref == '' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          find . -name '*.orig' -delete
+          find . -name '*.rej' -delete
+          git checkout -q -- .github
+          git clean -qfd .github
+          cat > "$RUNNER_TEMP/sync111.py" <<'SYNC111_EOF'
+          """Gộp BitChord 1.11 vào cây mã nguồn đã có đủ tính năng Bit (gộp 3 chiều, xung đột đã giải sẵn)."""
+          import os, re, subprocess, sys
+
+          UP_REPO = "https://github.com/kushagrasinghx/BitChord.git"
+          BASE_SHA = "21356206de5594ca0bdaf4680ca2db68a2287729"  # commit upstream 1.10 mà source Bit đang dựa trên
+          UP_SHA = "2e7d9d37"  # v1.11, ghim cứng: đổi commit là phải rà lại phần giải xung đột
+          REPO = os.environ["GITHUB_REPOSITORY"]
+
+          def die(m):
+              sys.exit("::error::Sync 1.11: " + m)
+
+          def git(*a, check=True):
+              r = subprocess.run(["git", "-c", "user.name=bit-sync", "-c", "user.email=bit-sync@users.noreply.github.com",
+                                  "-c", "merge.conflictStyle=diff3", *a], capture_output=True, text=True)
+              if check and r.returncode:
+                  die(f"git {' '.join(a)}: {r.stderr[-800:]}")
+              return r.stdout
+
+          def read(p):
+              return open(p, encoding="utf-8").read()
+
+          def write(p, s):
+              open(p, "w", encoding="utf-8").write(s)
+
+          def sub(p, old, new):
+              s = read(p)
+              if s.count(old) != 1:
+                  die(f"{p}: cần đúng 1 chỗ {old.strip()[:60]!r}, thấy {s.count(old)}")
+              write(p, s.replace(old, new))
+
+          BLOCK = re.compile(r"^<<<<<<<[^\n]*\n(.*?)^\|\|\|\|\|\|\|[^\n]*\n(.*?)^=======\n(.*?)^>>>>>>>[^\n]*\n", re.M | re.S)
+
+          def added(ours, base, theirs):
+              """Bản 1.11 cộng thêm những dòng Bit tự thêm."""
+              old = set(base.splitlines(True))
+              return theirs + "".join(l for l in ours.splitlines(True) if l not in old)
+
+          def resolve(path, rule=added):
+              """Giải mọi đoạn xung đột trong file (số đoạn thay đổi theo tuỳ chọn bật/tắt, có thể là 0)."""
+              write(path, BLOCK.sub(lambda m: rule(*m.groups()), read(path)))
+
+          git("add", "-A")
+          git("commit", "-qm", "Bit features on 1.10")
+          git("fetch", "--no-tags", UP_REPO, "main")
+          # Repo có thể không chung lịch sử với upstream (tạo bằng upload, không phải fork): tự khai báo gốc 1.10
+          ours = git("commit-tree", "HEAD^{tree}", "-p", BASE_SHA, "-m", "Bit features on 1.10").strip()
+          git("reset", "-q", "--soft", ours)
+          git("merge", "--no-commit", "--no-ff", UP_SHA, check=False)
+          git("rev-parse", "-q", "--verify", "MERGE_HEAD")  # merge không chạy được thì dừng ở đây
+
+          # Giữ nguyên bản Bit-dev: workflow, README, Android TV
+          for p in [".github", "tv", "README.md", "Banner.png", "Logo.png", "upi_support.jpg"]:
+              git("rm", "-rqf", "--ignore-unmatch", "--", p)
+              subprocess.run(["rm", "-rf", "--", p], check=True)
+              if subprocess.run(["git", "cat-file", "-e", f"{ours}:{p}"], capture_output=True).returncode == 0:
+                  git("checkout", ours, "--", p)
+
+          J = "app/src/main/java/com/music/bitchord/"
+          S = "sharedUi/src/jvmSharedMain/kotlin/com/music/bitchord/ui/player/"
+
+          def loopmix(o, b, t):
+              if "switch (kind)" not in o:
+                  return added(o, b, t)
+              old = "  if (envelope == nullptr) return;\n"
+              if old not in o:
+                  die("loopmix_jni.cpp đã khác")
+              return o.replace(old, "  if (envelope == nullptr || times == nullptr || values == nullptr) return;\n")
+
+          def controls(o, b, t):
+              # 1.11 bỏ viên 3 nút dưới đáy: khối bố cục đó lấy theo upstream
+              return t if ("val edgeInset" in t or "OutputPartyPill(" in t) else added(o, b, t)
+
+          resolve("app/src/main/cpp/jni/loopmix_jni.cpp", loopmix)
+          for p in [J + "data/settings/AppSettings.kt", J + "playback/PlaybackService.kt",
+                    J + "ui/player/AndroidPlayerHost.kt", J + "ui/screens/SettingsSheet.kt", S + "PlayerHost.kt",
+                    "app/src/main/res/values/strings.xml", "app/src/main/res/values-vi/strings.xml",
+                    "sharedUi/src/commonMain/composeResources/values/strings.xml",
+                    "sharedUi/src/commonMain/composeResources/values-vi/strings.xml"]:
+              resolve(p)
+
+          # Nút Mix nằm ở viên đáy mà 1.11 đã bỏ -> chuyển lên hàng Shuffle/Repeat/AutoPlay trong hàng chờ
+          C = S + "PlayerControls.kt"
+          resolve(C, controls)
+          if "showMixSheet" in read(C):
+              sub(C, "    var showMixSheet by remember { mutableStateOf(false) }\n"
+                     "    val mixOn by PlayerSettings.smartFadeEnabled.collectAsStateWithLifecycle()\n", "")
+              sub(C, "        if (showMixSheet) {\n            MixSheet(onDismiss = { showMixSheet = false })\n        }\n", "")
+              sub(C, "            autoMixControl?.invoke(Modifier.weight(1f))\n",
+                     """            autoMixControl?.invoke(Modifier.weight(1f))
+                      var showMixSheet by remember { mutableStateOf(false) }
+                      val mixOn by PlayerSettings.smartFadeEnabled.collectAsStateWithLifecycle()
+                      QueuePlaybackPill(
+                          icon = BitChordIcons.QueueAutoMix,
+                          label = stringResource(Res.string.mix_settings),
+                          state = stringResource(Res.string.mix_label),
+                          active = mixOn,
+                          haptic = Haptic.Expand,
+                          onClick = { showMixSheet = true },
+                          modifier = Modifier.weight(1f),
+                          text = stringResource(Res.string.mix_label),
+                      )
+                      if (showMixSheet) {
+                          MixSheet(onDismiss = { showMixSheet = false })
+                      }
+          """)
+              sub(C, "    tapWindowMs: Long = 0L,\n    enabled: Boolean = true,\n) {\n    // Both fills",
+                     "    tapWindowMs: Long = 0L,\n    enabled: Boolean = true,\n    text: String? = null,\n) {\n    // Both fills")
+              sub(C, "            Icon(icon, contentDescription = null, tint = ink, modifier = Modifier.size(24.dp))\n        }\n    }\n}\n\n/** How much more",
+                     "            if (text != null) {\n                Text(text, color = ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)\n"
+                     "            } else {\n                Icon(icon, contentDescription = null, tint = ink, modifier = Modifier.size(24.dp))\n            }\n"
+                     "        }\n    }\n}\n\n/** How much more")
+
+          # Chuỗi trùng tên (1.11 đã tự dịch Replay năm): giữ bản của Bit, bỏ bản upstream
+          ITEM = re.compile(r'^[ \t]*<(string|plurals|string-array)\s+name="([^"]+)"[^>]*?(?:/>|>.*?</\1>)[ \t]*\n', re.M | re.S)
+          import glob
+          for p in glob.glob("**/res/values*/strings.xml", recursive=True) + glob.glob("**/composeResources/values*/strings.xml", recursive=True):
+              s = read(p)
+              names = [m[2] for m in ITEM.finditer(s)]
+              dups = {n for n in names if names.count(n) > 1}
+              if not dups:
+                  continue
+              head = subprocess.run(["git", "show", f"{ours}:{p}"], capture_output=True, text=True).stdout
+              mine = {m[2]: m[0].strip() for m in ITEM.finditer(head)}
+              kept = set()
+              def keep(m):
+                  n = m[2]
+                  if n not in dups:
+                      return m[0]
+                  if n not in kept and (n not in mine or m[0].strip() == mine[n]):
+                      kept.add(n)
+                      return m[0]
+                  return ""
+              write(p, ITEM.sub(keep, s))
+              if dups - kept:
+                  die(f"{p}: không giữ được chuỗi {sorted(dups - kept)[:5]}")
+              print(f"{p}: bỏ {len(dups)} chuỗi trùng")
+
+          # Trình cập nhật: bản 1.11 + phần riêng của Bit-dev
+          U = J + "data/AppUpdateChecker.kt"
+          git("checkout", UP_SHA, "--", U)
+          sys.argv = ["x", U, REPO]
+          import sys
+          p, repo = sys.argv[1], sys.argv[2]
+          s = open(p, encoding="utf-8").read()
+
+          def sub(old, new):
+              global s
+              if s.count(old) != 1:
+                  sys.exit(f"::error::AppUpdateChecker: cần đúng 1 chỗ {old!r}, thấy {s.count(old)}")
+              s = s.replace(old, new)
+
+          sub("repos/kushagrasinghx/BitChord/releases", f"repos/{repo}/releases")
+          sub("import java.security.MessageDigest\n",
+              "import java.security.MessageDigest\nimport java.util.concurrent.atomic.AtomicBoolean\n")
+          sub("    suspend fun check() = withContext(Dispatchers.IO) {\n",
+              """    private const val MIN_RECHECK_MS = 10 * 60 * 1000L
+
+              @Volatile
+              private var lastCheckAt = 0L
+              private val checking = AtomicBoolean(false)
+
+              /** Throttled: called at cold start and on every return to the foreground. */
+              suspend fun check() {
+                  if (System.currentTimeMillis() - lastCheckAt < MIN_RECHECK_MS) return
+                  if (!checking.compareAndSet(false, true)) return
+                  try {
+                      checkNow()
+                  } finally {
+                      checking.set(false)
+                  }
+              }
+
+              private suspend fun checkNow() = withContext(Dispatchers.IO) {
+          """)
+          sub("val parsed = json.parseToJsonElement(body)\n",
+              "val parsed = json.parseToJsonElement(body)\n            lastCheckAt = System.currentTimeMillis()\n")
+          sub("                _available.value = UpdateInfo(\n",
+              """                // A newer release makes an APK fetched for the old one stale.
+                          val previous = _available.value
+                          if (previous != null && previous.version != candidate.version &&
+                              _download.value !is DownloadState.Downloading
+                          ) {
+                              _download.value = DownloadState.Idle
+                          }
+                          _available.value = UpdateInfo(
+          """)
+          open(p, "w", encoding="utf-8").write(s)
+
+          git("add", "-A")
+          left = git("diff", "--name-only", "--diff-filter=U").strip()
+          if left:
+              die("còn xung đột: " + left)
+          for p in git("diff", "--cached", "--name-only", ours).split():
+              if os.path.isfile(p) and p.endswith((".kt", ".xml", ".cpp", ".kts")) and re.search(r"^(<<<<<<<|>>>>>>>) ", read(p), re.M):
+                  die("còn dấu xung đột trong " + p)
+          git("commit", "-qm", "Sync BitChord 1.11 (giữ Android TV cũ)")
+          print("Đã gộp BitChord 1.11 vào bản đã có đủ tính năng.")
+          SYNC111_EOF
+          python3 "$RUNNER_TEMP/sync111.py"
+          echo "- Đã gộp BitChord 1.11 (Android TV giữ bản cũ)." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Karaoke - bỏ chốt chặn "máy không đủ nhanh" (KaraokeDevice, BitChord 1.11)
+        shell: bash
+        run: |
+          set -euo pipefail
+          KD=app/src/main/java/com/music/bitchord/playback/karaoke/KaraokeDevice.kt
+          if [ ! -f "$KD" ]; then
+            echo "- Karaoke: source không có KaraokeDevice (chưa gộp 1.11), bỏ qua." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          cat > "$RUNNER_TEMP/karaoke_unlock.py" <<'KARAOKE_UNLOCK_EOF'
+          """Bit-dev: take the device gates off Karaoke (BitChord 1.11 KaraokeDevice.kt)."""
+          import sys
+
+          P = "app/src/main/java/com/music/bitchord/playback/karaoke/KaraokeDevice.kt"
+          s = open(P, encoding="utf-8").read()
+
+
+          def sub(old, new):
+              global s
+              if s.count(old) != 1:
+                  sys.exit(f"::error::Karaoke unlock: {P} needs exactly 1 match of {old.strip()[:70]!r}, found {s.count(old)}")
+              s = s.replace(old, new)
+
+
+          # Gate 1 (hardware): drop the RAM / core-count / low-RAM floor. Keep 64-bit, the native runtime needs it.
+          sub("""        mayRun = manager != null &&
+                      !manager.isLowRamDevice &&
+                      memory.totalMem >= MIN_MEMORY_BYTES &&
+                      Runtime.getRuntime().availableProcessors() >= MIN_CORES &&
+                      Build.SUPPORTED_64_BIT_ABIS.isNotEmpty()
+          """, """        // Bit-dev: no RAM/core floor. Only the 64-bit ABI the model runtime needs.
+                  mayRun = manager != null && Build.SUPPORTED_64_BIT_ABIS.isNotEmpty()
+          """)
+
+          # Gate 2a (stored verdict): a "too slow" verdict saved by an earlier run is ignored.
+          sub("Verdict.entries.getOrNull(stored.getInt(KEY_VERDICT, 0)) ?: Verdict.Unknown",
+              "Verdict.entries.getOrNull(stored.getInt(KEY_VERDICT, 0))?.takeIf { it != Verdict.TooSlow } ?: Verdict.Unknown")
+          sub("_unsupported.value = !mayRun || _verdict.value == Verdict.TooSlow",
+              "_unsupported.value = !mayRun")
+
+          # Gate 2b (speed test): the first-window timing is still logged, but never turns Karaoke off
+          # or deletes the model (KaraokeMasks only deletes it on Verdict.TooSlow).
+          sub("val verdict = if (speed >= MIN_SPEED) Verdict.Capable else Verdict.TooSlow",
+              "val verdict = Verdict.Capable // Bit-dev: speed is logged, never a gate")
+
+          open(P, "w", encoding="utf-8").write(s)
+          print("Karaoke unlock applied to", P)
+          KARAOKE_UNLOCK_EOF
+          python3 "$RUNNER_TEMP/karaoke_unlock.py"
+          echo "- Karaoke: đã bỏ chốt chặn thiết bị (ngưỡng RAM/nhân + test tốc độ)." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Karaoke - tách cả bài trước rồi mới bật (TrackMasks, BitChord 1.11)
+        shell: bash
+        run: |
+          set -euo pipefail
+          TM=app/src/main/java/com/music/bitchord/playback/karaoke/TrackMasks.kt
+          if [ ! -f "$TM" ]; then
+            echo "- Karaoke tách cả bài: source không có TrackMasks (chưa gộp 1.11), bỏ qua." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          cat > "$RUNNER_TEMP/karaoke_whole.py" <<'KARAOKE_WHOLE_EOF'
+          """Bit-dev: Karaoke works out the whole song first, and only then starts cutting (BitChord 1.11)."""
+          import sys
+
+          D = "app/src/main/java/com/music/bitchord/playback/karaoke/"
+
+
+          def patch(path, edits):
+              s = open(path, encoding="utf-8").read()
+              for old, new in edits:
+                  if s.count(old) != 1:
+                      sys.exit(f"::error::Karaoke whole-song: {path} needs exactly 1 match of {old.strip()[:70]!r}, found {s.count(old)}")
+                  s = s.replace(old, new)
+              open(path, "w", encoding="utf-8").write(s)
+
+
+          patch(D + "TrackMasks.kt", [
+              ("import kotlin.math.floor\n", "import java.nio.ByteBuffer\nimport kotlin.math.floor\n"),
+              ("class TrackMasks(private val compute: (index: Int) -> Result) : KaraokeMaskSource {\n",
+               "class TrackMasks(\n"
+               "    /** Bit-dev: work out every window of the song before cutting anything, and keep them all. */\n"
+               "    private val wholeSong: Boolean = false,\n"
+               "    private val compute: (index: Int) -> Result,\n"
+               ") : KaraokeMaskSource {\n"),
+              ("    class Window(val startSeconds: Double, val stems: StemSeparator.Stems) {\n"
+               "        val endSeconds: Double get() = startSeconds + stems.frames / MODEL_FPS\n    }\n",
+               "    open class Window(val startSeconds: Double, val stems: StemSeparator.Stems) {\n"
+               "        val endSeconds: Double get() = startSeconds + stems.frames / MODEL_FPS\n"
+               "        open fun share(stem: Int, channel: Int, bin: Int, frame: Int): Int = stems.share(stem, channel, bin, frame)\n"
+               "    }\n\n"
+               "    /** Whole-song mode: the same shares held in native memory, so a full song stays off the Java heap. */\n"
+               "    private class PackedWindow(start: Double, frames: Int, private val packed: ByteBuffer) :\n"
+               "        Window(start, StemSeparator.Stems(ByteArray(0), frames)) {\n"
+               "        override fun share(stem: Int, channel: Int, bin: Int, frame: Int): Int =\n"
+               "            packed.get(((stem * StemSeparator.CHANNELS + channel) * StemSeparator.BINS + bin) * stems.frames + frame).toInt() and 0xFF\n"
+               "    }\n"),
+              ("    @Volatile var failed = false\n        private set\n",
+               "    @Volatile var failed = false\n        private set\n\n"
+               "    /** Whole-song mode: every window of the track is done, so the cut may start. */\n"
+               "    @Volatile private var complete = false\n"),
+              ("    val ended: Boolean get() = neededIndices().none { it <= lastIndex && !windows.containsKey(it) }\n",
+               "    val ended: Boolean get() = if (wholeSong) complete else neededIndices().none { it <= lastIndex && !windows.containsKey(it) }\n"),
+              ("    val ready: Boolean get() = windowFor(wantedSeconds) != null\n",
+               "    val ready: Boolean get() = if (wholeSong) complete else windowFor(wantedSeconds) != null\n"),
+              ("        windows.keys.filter { it < playing }.forEach(windows::remove)\n"
+               "        val index = neededIndices().firstOrNull { it <= lastIndex && !windows.containsKey(it) } ?: return false\n",
+               "        // Whole-song mode starts at the top and keeps every window until the track is let go.\n"
+               "        if (!wholeSong) windows.keys.filter { it < playing }.forEach(windows::remove)\n"
+               "        val candidates = if (wholeSong) 0..lastIndex else neededIndices()\n"
+               "        val index = candidates.firstOrNull { it <= lastIndex && !windows.containsKey(it) } ?: return false\n"),
+              ("                windows[index] = result.window\n                computeSeconds = (System.nanoTime() - began) / 1e9\n                true\n",
+               "                windows[index] = if (wholeSong) pack(result.window) else result.window\n"
+               "                computeSeconds = (System.nanoTime() - began) / 1e9\n"
+               "                refreshComplete()\n"
+               "                true\n"),
+              ("            Result.PastEnd -> { lastIndex = index - 1; false }\n",
+               "            Result.PastEnd -> { lastIndex = index - 1; refreshComplete(); false }\n"),
+              ("    override fun sharesAt(trackSample: Long, sampleRate: Int, channel: Int, into: FloatArray): Boolean {\n"
+               "        val seconds = trackSample.toDouble() / sampleRate\n        wantedSeconds = seconds\n",
+               "    private fun pack(window: Window): Window {\n"
+               "        val values = window.stems.values\n"
+               "        return runCatching<Window> {\n"
+               "            PackedWindow(window.startSeconds, window.stems.frames, ByteBuffer.allocateDirect(values.size).also { it.put(values) })\n"
+               "        }.getOrElse { window }\n"
+               "    }\n\n"
+               "    private fun refreshComplete() {\n"
+               "        complete = wholeSong && lastIndex != Int.MAX_VALUE && (0..lastIndex).all { windows.containsKey(it) }\n"
+               "    }\n\n"
+               "    override fun sharesAt(trackSample: Long, sampleRate: Int, channel: Int, into: FloatArray): Boolean {\n"
+               "        val seconds = trackSample.toDouble() / sampleRate\n        wantedSeconds = seconds\n"
+               "        // Whole-song mode: the song plays untouched until every window is in hand.\n"
+               "        if (wholeSong && !complete) return false\n"),
+              ("                into[stem * bins + bin] = stems.share(stem, channel, source, frame) / 255f\n",
+               "                into[stem * bins + bin] = window.share(stem, channel, source, frame) / 255f\n"),
+              ("        const val MODEL_FPS = MODEL_RATE / StemSeparator.HOP\n",
+               "        const val MODEL_FPS = MODEL_RATE / StemSeparator.HOP\n\n"
+               "        /** What one second of song takes to hold, windows' overlap counted. */\n"
+               "        val BYTES_PER_SECOND: Double = StemSeparator.STEMS * StemSeparator.CHANNELS * StemSeparator.BINS *\n"
+               "            MODEL_FPS * (StemSeparator.SEGMENT_SECONDS / STEP_SECONDS)\n"),
+          ])
+
+          patch(D + "KaraokeMasks.kt", [
+              ("    private val resolver = context.applicationContext.contentResolver\n",
+               "    private val resolver = context.applicationContext.contentResolver\n\n"
+               "    /** Bit-dev: native memory a whole-song precompute may hold, a few percent of the phone's RAM. */\n"
+               "    private val wholeSongBudget: Long = run {\n"
+               "        val info = android.app.ActivityManager.MemoryInfo()\n"
+               "        context.applicationContext.getSystemService(android.app.ActivityManager::class.java)?.getMemoryInfo(info)\n"
+               "        (info.totalMem * 0.04).toLong()\n"
+               "    }\n\n"
+               "    /** A song of known length that fits the budget is worked out whole; a longer one keeps the rolling window. */\n"
+               "    private fun wholeSongFits(item: Item): Boolean =\n"
+               "        item.durationSeconds > 0 && item.durationSeconds * TrackMasks.BYTES_PER_SECOND <= wholeSongBudget\n"),
+              ("(held[item.id] ?: TrackMasks { index -> window(item, index) })",
+               "(held[item.id] ?: TrackMasks(wholeSong = wholeSongFits(item)) { index -> window(item, index) })"),
+          ])
+          print("Karaoke whole-song applied")
+          KARAOKE_WHOLE_EOF
+          python3 "$RUNNER_TEMP/karaoke_whole.py"
+          echo "- Karaoke: tách cả bài trước, xong mới bắt đầu cắt (bài quá dài so với RAM thì giữ kiểu cuốn chiếu cũ)." >> "$GITHUB_STEP_SUMMARY"
+
       - name: Check every feature made it in (thiếu là DỪNG ngay, không build ra APK thiếu tính năng)
         shell: bash
         env:
@@ -3917,6 +4293,9 @@ jobs:
           if [ "$LOCKSCREEN_V2" = "true" ] && [ "$CLOCK_EDITOR" = "true" ]; then check "Đồng hồ màn khoá: font chữ tròn" "app/src/main/res/font/clock_round.ttf"; fi
           if [ "$LOCKSCREEN_V2" = "true" ] && [ "$CLOCK_EDITOR" = "true" ]; then check "Đồng hồ màn khoá: chỉnh cỡ và vị trí" "$L/LockPicker.kt" "ClockSlider"; fi
           if [ "$HOST_MODELS" = "true" ] && [ -f "$AM" ]; then check "Model Automix tải từ release của repo này" "$AM" "automix-models"; fi
+          KD=app/src/main/java/com/music/bitchord/playback/karaoke/KaraokeDevice.kt
+          if [ -f "$KD" ]; then check "Karaoke: bỏ chốt chặn thiết bị" "$KD" "Bit-dev: no RAM/core floor"; fi
+          if [ -f "$KD" ]; then check "Karaoke: tách cả bài trước" "app/src/main/java/com/music/bitchord/playback/karaoke/TrackMasks.kt" "private val wholeSong"; fi
           if [ "$LOCKSCREEN_V2" = "true" ] && [ "$TRANSPARENT_PLAYER" = "true" ]; then check "Thẻ trình phát trong suốt" "$L/LockTransport.kt" "showCover = false"; fi
           if [ "$REPLAY_VI" = "true" ] && grep -q "replay_year_open" app/src/main/res/values/strings.xml 2>/dev/null; then check "Việt hóa Replay năm" "app/src/main/res/values-vi/strings.xml" "replay_year_opener_start"; fi
           RY=app/src/main/java/com/music/bitchord/ui/replay/year
@@ -4058,8 +4437,23 @@ jobs:
             done
             sleep 15
           done
+          # Viet lai ca khoi FetchContent_Declare(libusb ...) thanh DUNG MOT dia chi. Ban 1.11 cua upstream co them dong
+          # SourceForge thanh URL thu hai; CMake 3.22 bao "At least one entry of URL is a path (invalid in a list)"
+          # khi mot trong cac dia chi la file://, nen sed doi mot dong nhu truoc la hong.
+          fix_cmake() {
+            python3 - "$CM" "$1" "$2" <<'PYFIX'
+          import re, sys
+          path, url, sha = sys.argv[1], sys.argv[2], sys.argv[3]
+          text = open(path, encoding="utf-8").read()
+          block = "FetchContent_Declare(libusb\n    URL " + url + ("\n    URL_HASH SHA256=" + sha if sha else "") + ")"
+          text, n = re.subn(r"FetchContent_Declare\(libusb\b.*?\)", lambda m: block, text, count=1, flags=re.S)
+          if n != 1:
+              sys.exit("::error::Khong thay FetchContent_Declare(libusb ...) trong " + path)
+          open(path, "w", encoding="utf-8").write(text)
+          PYFIX
+          }
           if [ "$OK" = 1 ]; then
-            sed -i "s#$GH#file://$F#" "$CM"
+            fix_cmake "file://$F" "$SHA"
           else
             echo "Ca ba nguon tai deu hong, thu git clone tag v1.0.27"
             for i in 1 2 3; do
@@ -4068,7 +4462,7 @@ jobs:
                 rm -rf "$D/libusb-1.0.27/.git"
                 tar -C "$D" -cjf "$D/libusb-git.tar.bz2" libusb-1.0.27
                 # Ban dong goi lai khong cung ma bam voi ban phat hanh, nen bo dong ghim ma bam.
-                sed -i "s#$GH#file://$D/libusb-git.tar.bz2#; s#URL_HASH SHA256=$SHA)#)#" "$CM"
+                fix_cmake "file://$D/libusb-git.tar.bz2" ""
                 echo "Da dung libusb tu git clone"
                 break
               fi
@@ -4080,7 +4474,9 @@ jobs:
       - name: Build the dev release APK (thu lai khi GitHub tra loi loi tam thoi)
         run: |
           for attempt in 1 2 3; do
-            if ./gradlew assembleDevRelease; then
+            # Chi build module app (Bit-dev). Khong build :tv va :wearos: tv giu ban cu nen khong bien dich duoc voi code 1.11
+            # (thieu androidx.webkit...), va workflow nay cung chi dang APK cua app.
+            if ./gradlew :app:assembleDevRelease; then
               exit 0
             fi
             echo "Build attempt $attempt failed"
@@ -4173,6 +4569,14 @@ jobs:
             if ! grep -q "$HASH" "$AM"; then echo "::error::$N không khớp SHA-256 mà app yêu cầu ($HASH)."; exit 1; fi
             cp "$SRC" "$D/model_$N"
           done
+          # 1.11 thêm model tách nhạc của Karaoke (26 MB), không nằm trong repo nên tải từ release v1.11 của upstream.
+          S=stems_scnet_q8.onnx
+          if grep -q "$S" "$AM"; then
+            curl -fsSL --retry 5 --retry-all-errors -o "$D/model_$S" \
+              "https://github.com/kushagrasinghx/BitChord/releases/download/v1.11/model_$S" || { echo "::error::Không tải được model Karaoke."; exit 1; }
+            HASH=$(sha256sum "$D/model_$S" | cut -d' ' -f1)
+            if ! grep -q "$HASH" "$AM"; then echo "::error::model_$S không khớp SHA-256 mà app yêu cầu ($HASH)."; exit 1; fi
+          fi
           TAG=automix-models
           if gh release view "$TAG" > /dev/null 2>&1; then
             HAVE=$(gh release view "$TAG" --json assets -q '.assets[].name')
