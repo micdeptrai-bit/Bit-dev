@@ -7,6 +7,7 @@ on:
       - '.github/**'
       - '**.md'
       - 'docs/**'
+      - 'web/**'
   workflow_dispatch:
 jobs:
   build-prod-release:
