@@ -33,7 +33,7 @@ on:
   workflow_dispatch:
     inputs:
       sync_upstream:
-        description: "Gộp BitChord 1.11 vào lúc build (Android TV giữ bản cũ). Tắt = build bản 1.10 như trước. Bỏ qua khi có source_ref"
+        description: "Gộp BitChord 1.11.1 (hotfix của 1.11) vào lúc build (Android TV giữ bản cũ). Tắt = build bản 1.10 như trước. Bỏ qua khi có source_ref"
         type: boolean
         default: true
       source_ref:
@@ -3869,7 +3869,7 @@ jobs:
           REPLAY_PPT_PY
           python3 "$RUNNER_TEMP/replay_ppt_patch.py"
 
-      - name: Sync BitChord 1.11 (gộp 3 chiều, giữ Android TV cũ)
+      - name: Sync BitChord 1.11.1 (gộp 3 chiều, giữ Android TV cũ)
         if: ${{ inputs.sync_upstream && inputs.source_ref == '' }}
         shell: bash
         run: |
@@ -3879,16 +3879,17 @@ jobs:
           git checkout -q -- .github
           git clean -qfd .github
           cat > "$RUNNER_TEMP/sync111.py" <<'SYNC111_EOF'
-          """Gộp BitChord 1.11 vào cây mã nguồn đã có đủ tính năng Bit (gộp 3 chiều, xung đột đã giải sẵn)."""
+          """Gộp BitChord 1.11.1 (hotfix của 1.11) vào cây mã nguồn đã có đủ tính năng Bit (gộp 3 chiều, xung đột đã giải sẵn)."""
           import os, re, subprocess, sys
 
           UP_REPO = "https://github.com/kushagrasinghx/BitChord.git"
           BASE_SHA = "21356206de5594ca0bdaf4680ca2db68a2287729"  # commit upstream 1.10 mà source Bit đang dựa trên
-          UP_SHA = "2e7d9d37"  # v1.11, ghim cứng: đổi commit là phải rà lại phần giải xung đột
+          UP_TAG = "v1.11.1"
+          UP_SHA = "99f43f42ae37dedf3f5f021b1ede437662198f7b"  # v1.11.1, ghim cứng: đổi commit là phải rà lại phần giải xung đột
           REPO = os.environ["GITHUB_REPOSITORY"]
 
           def die(m):
-              sys.exit("::error::Sync 1.11: " + m)
+              sys.exit("::error::Sync 1.11.1: " + m)
 
           def git(*a, check=True):
               r = subprocess.run(["git", "-c", "user.name=bit-sync", "-c", "user.email=bit-sync@users.noreply.github.com",
@@ -3922,7 +3923,7 @@ jobs:
 
           git("add", "-A")
           git("commit", "-qm", "Bit features on 1.10")
-          git("fetch", "--no-tags", UP_REPO, "main")
+          git("fetch", "--no-tags", UP_REPO, f"refs/tags/{UP_TAG}")
           # Repo có thể không chung lịch sử với upstream (tạo bằng upload, không phải fork): tự khai báo gốc 1.10
           ours = git("commit-tree", "HEAD^{tree}", "-p", BASE_SHA, "-m", "Bit features on 1.10").strip()
           git("reset", "-q", "--soft", ours)
@@ -4030,7 +4031,10 @@ jobs:
                   sys.exit(f"::error::AppUpdateChecker: cần đúng 1 chỗ {old!r}, thấy {s.count(old)}")
               s = s.replace(old, new)
 
-          sub("repos/kushagrasinghx/BitChord/releases", f"repos/{repo}/releases")
+          # 1.11.1 hỏi một DANH SÁCH repo (TeamBitChord + kushagrasinghx) rồi lấy bản mới nhất. Bit-dev chỉ được hỏi repo của chính nó,
+          # nếu không sẽ thấy APK của BitChord gốc (gói com.music.bitchord) và mời cập nhật sai app.
+          sub('private val RELEASE_REPOS = listOf("TeamBitChord/BitChord", "kushagrasinghx/BitChord")',
+              f'private val RELEASE_REPOS = listOf("{repo}")')
           sub("import java.security.MessageDigest\n",
               "import java.security.MessageDigest\nimport java.util.concurrent.atomic.AtomicBoolean\n")
           sub("    suspend fun check() = withContext(Dispatchers.IO) {\n",
@@ -4074,11 +4078,11 @@ jobs:
           for p in git("diff", "--cached", "--name-only", ours).split():
               if os.path.isfile(p) and p.endswith((".kt", ".xml", ".cpp", ".kts")) and re.search(r"^(<<<<<<<|>>>>>>>) ", read(p), re.M):
                   die("còn dấu xung đột trong " + p)
-          git("commit", "-qm", "Sync BitChord 1.11 (giữ Android TV cũ)")
-          print("Đã gộp BitChord 1.11 vào bản đã có đủ tính năng.")
+          git("commit", "-qm", "Sync BitChord 1.11.1 (giữ Android TV cũ)")
+          print("Đã gộp BitChord 1.11.1 vào bản đã có đủ tính năng.")
           SYNC111_EOF
           python3 "$RUNNER_TEMP/sync111.py"
-          echo "- Đã gộp BitChord 1.11 (Android TV giữ bản cũ)." >> "$GITHUB_STEP_SUMMARY"
+          echo "- Đã gộp BitChord 1.11.1 (hotfix, Android TV giữ bản cũ)." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Karaoke - bỏ chốt chặn "máy không đủ nhanh" (KaraokeDevice, BitChord 1.11)
         shell: bash
@@ -4569,7 +4573,7 @@ jobs:
             if ! grep -q "$HASH" "$AM"; then echo "::error::$N không khớp SHA-256 mà app yêu cầu ($HASH)."; exit 1; fi
             cp "$SRC" "$D/model_$N"
           done
-          # 1.11 thêm model tách nhạc của Karaoke (26 MB), không nằm trong repo nên tải từ release v1.11 của upstream.
+          # 1.11 thêm model tách nhạc của Karaoke (26 MB), không nằm trong repo nên tải từ release v1.11 của upstream (v1.11.1 là hotfix, không đổi model).
           S=stems_scnet_q8.onnx
           if grep -q "$S" "$AM"; then
             curl -fsSL --retry 5 --retry-all-errors -o "$D/model_$S" \
