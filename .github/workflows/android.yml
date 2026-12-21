@@ -1,12 +1,13 @@
 name: Android Release APK
 
-# AGP is pinned to 8.10.1, which predates SDK 37. Compiling against the newer
-# platform works; this silences the warning.
-android.suppressUnsupportedCompileSdk=36,37
-
-# Build cache: reuse task outputs across CI builds to reduce build time and CPU.
-org.gradle.caching=true
-
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - '.github/**'
+      - '**.md'
+      - 'docs/**'
+  workflow_dispatch:
 jobs:
   build-prod-release:
     runs-on: ubuntu-latest
