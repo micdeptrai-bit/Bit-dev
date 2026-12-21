@@ -3,8 +3,11 @@ name: Android Release APK
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - '.github/**'
+      - '**.md'
+      - 'docs/**'
   workflow_dispatch:
-
 jobs:
   build-prod-release:
     runs-on: ubuntu-latest
