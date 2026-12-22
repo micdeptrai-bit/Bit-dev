@@ -137,18 +137,6 @@ on:
           - com.music.bitchord
           - com.dev.bitchord
         default: com.bit.dev
-      slider_fx:
-        description: "Hiệu ứng thanh kéo (rubber-band, rung biên & mép đoạn mix, kéo mịn 0.5x/0.25x kèm pill thời gian, phát sáng khi kéo, chạm loa để tắt tiếng + nảy lò xo)"
-        type: boolean
-        default: true
-      automix_pro:
-        description: "Automix Pro: giảm nhẹ dải trung (~1 kHz, tối đa -4.5 dB) trên bài cũ khi fade out để giọng bài mới rõ hơn + nút Nghe thử mix trong bảng xem đoạn mix"
-        type: boolean
-        default: true
-      lockscreen_pro:
-        description: "Lockscreen Pro: scrim đỉnh tự động khi nền sáng (PixelCopy), parallax 3D theo cảm biến (tắt khi tiết kiệm pin), bắt dính giữa ngang kèm rung, 3 mẫu nhanh (Tối giản / Poster / Lịch âm). Cần lockscreen_v2"
-        type: boolean
-        default: true
       publish_release:
         description: "Đăng APK lên mục Releases (cần để app cập nhật trong app được). Tắt = chỉ có file ở Artifacts"
         type: boolean
@@ -4258,7 +4246,7 @@ jobs:
           echo "- Karaoke: tách cả bài trước, xong mới bắt đầu cắt (bài quá dài so với RAM thì giữ kiểu cuốn chiếu cũ)." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Slider FX (rubber-band, haptic, precision scrub, glow, mute toggle)
-        if: ${{ inputs.slider_fx }}
+        if: ${{ vars.SLIDER_FX != 'false' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -4700,7 +4688,7 @@ jobs:
           echo "- Slider FX: rubber-band, haptic biên & mép mix, precision scrub (0.5x/0.25x) + pill thời gian, active glow, mute toggle + spring loa." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Automix Pro (mid-dip vocal pocket + nút nghe thử mix)
-        if: ${{ inputs.automix_pro }}
+        if: ${{ vars.AUTOMIX_PRO != 'false' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -4950,7 +4938,7 @@ jobs:
           echo "- Automix Pro: mid-dip vocal pocket (~1 kHz, tối đa -4.5 dB trên bài cũ khi fade out) + nút Nghe thử mix." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Lockscreen Pro (scrim đỉnh tự động, parallax 3D, snap giữa, 3 mẫu nhanh)
-        if: ${{ inputs.lockscreen_pro && inputs.lockscreen_v2 }}
+        if: ${{ inputs.lockscreen_v2 && vars.LOCKSCREEN_PRO != 'false' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -5361,9 +5349,9 @@ jobs:
           REPLAY_VI: ${{ inputs.replay_vi }}
           REPLAY_PICKER: ${{ inputs.replay_tone_picker }}
           REPLAY_PPT: ${{ inputs.replay_ppt_motion }}
-          SLIDER_FX: ${{ inputs.slider_fx }}
-          AUTOMIX_PRO: ${{ inputs.automix_pro }}
-          LOCKSCREEN_PRO: ${{ inputs.lockscreen_pro }}
+          SLIDER_FX: ${{ vars.SLIDER_FX != 'false' }}
+          AUTOMIX_PRO: ${{ vars.AUTOMIX_PRO != 'false' }}
+          LOCKSCREEN_PRO: ${{ vars.LOCKSCREEN_PRO != 'false' }}
         run: |
           set -uo pipefail
           MISSING=0
