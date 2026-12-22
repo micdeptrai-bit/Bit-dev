@@ -137,6 +137,18 @@ on:
           - com.music.bitchord
           - com.dev.bitchord
         default: com.bit.dev
+      slider_fx:
+        description: "Hiệu ứng thanh kéo (rubber-band, rung biên & mép đoạn mix, kéo mịn 0.5x/0.25x kèm pill thời gian, phát sáng khi kéo, chạm loa để tắt tiếng + nảy lò xo)"
+        type: boolean
+        default: true
+      automix_pro:
+        description: "Automix Pro: giảm nhẹ dải trung (~1 kHz, tối đa -4.5 dB) trên bài cũ khi fade out để giọng bài mới rõ hơn + nút Nghe thử mix trong bảng xem đoạn mix"
+        type: boolean
+        default: true
+      lockscreen_pro:
+        description: "Lockscreen Pro: scrim đỉnh tự động khi nền sáng (PixelCopy), parallax 3D theo cảm biến (tắt khi tiết kiệm pin), bắt dính giữa ngang kèm rung, 3 mẫu nhanh (Tối giản / Poster / Lịch âm). Cần lockscreen_v2"
+        type: boolean
+        default: true
       publish_release:
         description: "Đăng APK lên mục Releases (cần để app cập nhật trong app được). Tắt = chỉ có file ở Artifacts"
         type: boolean
@@ -4245,6 +4257,1096 @@ jobs:
           python3 "$RUNNER_TEMP/karaoke_whole.py"
           echo "- Karaoke: tách cả bài trước, xong mới bắt đầu cắt (bài quá dài so với RAM thì giữ kiểu cuốn chiếu cũ)." >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Slider FX (rubber-band, haptic, precision scrub, glow, mute toggle)
+        if: ${{ inputs.slider_fx }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/slider_fx_patch.py" <<'SLIDER_FX_EOF'
+          """Bit-dev: ThinSlider & VolumeRow FX (pure Compose Multiplatform, no android.* imports)."""
+          import os, sys, textwrap
+
+          D = "sharedUi/src/jvmSharedMain/kotlin/com/music/bitchord/ui/player/"
+
+          def replace_once(s, old, new, label):
+              if new in s:
+                  return s
+              n = s.count(old)
+              if n != 1:
+                  sys.exit(f"::error::slider_fx: {label} expected 1 match of {old.strip()[:70]!r}, found {n}")
+              return s.replace(old, new, 1)
+
+          def ensure_imports(s, imports):
+              lines = s.splitlines(keepends=True)
+              last_imp = -1
+              for i, line in enumerate(lines):
+                  if line.startswith("import "):
+                      last_imp = i
+              if last_imp < 0:
+                  sys.exit("::error::slider_fx: no import section found")
+              add = [imp + "\n" for imp in imports if (imp + "\n") not in s]
+              if not add:
+                  return s
+              return "".join(lines[:last_imp + 1] + add + lines[last_imp + 1:])
+
+          # ---------- ThinSlider.kt ----------
+          ts_path = os.path.join(D, "ThinSlider.kt")
+          ts = open(ts_path, encoding="utf-8").read()
+          if "precisionScale" in ts:
+              print("slider_fx: ThinSlider.kt already patched (skip)")
+          else:
+              ts = ensure_imports(ts, [
+                  "import androidx.compose.animation.core.snap",
+                  "import androidx.compose.foundation.background",
+                  "import androidx.compose.foundation.border",
+                  "import androidx.compose.foundation.layout.offset",
+                  "import androidx.compose.foundation.layout.padding",
+                  "import androidx.compose.foundation.shape.RoundedCornerShape",
+                  "import androidx.compose.material3.Text",
+                  "import androidx.compose.runtime.mutableIntStateOf",
+                  "import androidx.compose.ui.geometry.Offset",
+                  "import androidx.compose.ui.graphics.graphicsLayer",
+                  "import androidx.compose.ui.hapticfeedback.HapticFeedbackType",
+                  "import androidx.compose.ui.layout.onSizeChanged",
+                  "import androidx.compose.ui.platform.LocalHapticFeedback",
+                  "import androidx.compose.ui.text.font.FontWeight",
+                  "import androidx.compose.ui.unit.IntOffset",
+                  "import androidx.compose.ui.unit.sp",
+                  "import kotlin.math.abs",
+                  "import kotlin.math.roundToInt",
+                  "import kotlin.math.roundToLong",
+                  "import kotlin.math.tanh",
+              ])
+              ts = replace_once(
+                  ts,
+                  "    /**\n     * Colour-dodges the bar into what is behind it, as the player's glyphs\n     * are — see [vibrantChrome]. The colours are then the dodge's ink.\n     */\n    vibrant: Boolean = false,\n) {",
+                  "    /**\n     * Track duration in milliseconds. When positive, dragging shows a floating pill with the\n     * target timestamp, delta from where the drag began, and any precision-scrub multiplier.\n     */\n    durationMs: Long = 0L,\n    /**\n     * Colour-dodges the bar into what is behind it, as the player's glyphs\n     * are — see [vibrantChrome]. The colours are then the dodge's ink.\n     */\n    vibrant: Boolean = false,\n) {",
+                  "ThinSlider.kt durationMs param",
+              )
+              ts = replace_once(
+                  ts,
+                  "    var dragging by remember { mutableStateOf(false) }\n",
+                  "    var dragging by remember { mutableStateOf(false) }\n"
+                  "    val haptics = LocalHapticFeedback.current\n"
+                  "    var barWidthPx by remember { mutableIntStateOf(0) }\n"
+                  "    var dragStartFraction by remember { mutableFloatStateOf(0f) }\n"
+                  "    var dragFraction by remember { mutableFloatStateOf(value.coerceIn(0f, 1f)) }\n"
+                  "    var precisionScale by remember { mutableFloatStateOf(1f) }\n"
+                  "    var overstretchPx by remember { mutableFloatStateOf(0f) }\n"
+                  "    val overstretchShown by animateFloatAsState(\n"
+                  "        targetValue = if (dragging) overstretchPx else 0f,\n"
+                  "        animationSpec = if (dragging) snap() else spring(\n"
+                  "            dampingRatio = Spring.DampingRatioMediumBouncy,\n"
+                  "            stiffness = Spring.StiffnessMediumLow,\n"
+                  "        ),\n"
+                  "        label = \"sliderOverstretch\",\n"
+                  "    )\n"
+                  "    val glowAlpha by animateFloatAsState(\n"
+                  "        targetValue = if (dragging) 1f else 0f,\n"
+                  "        animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing),\n"
+                  "        label = \"sliderGlow\",\n"
+                  "    )\n",
+                  "ThinSlider.kt state",
+              )
+              ts = replace_once(
+                  ts,
+                  "    Box(\n        modifier = modifier\n            .fillMaxWidth()\n            // Generous invisible touch target — the visible bar is only ~7dp.\n            .height(activeHeight + 22.dp)\n",
+                  "    Box(\n        modifier = modifier\n            .fillMaxWidth()\n            .onSizeChanged { barWidthPx = it.width }\n            // Generous invisible touch target — the visible bar is only ~7dp.\n            .height(activeHeight + 22.dp)\n",
+                  "ThinSlider.kt onSizeChanged",
+              )
+              old_drag = textwrap.dedent("""\
+                              dragging = true
+                              onValueChange((lastPosition.x / size.width).coerceIn(0f, 1f))
+
+                              while (stillDown) {
+                                  val event = awaitPointerEvent()
+                                  val pointer = event.changes.firstOrNull { it.id == down.id } ?: break
+                                  if (!pointer.pressed) {
+                                      pointer.consume()
+                                      break
+                                  }
+                                  if (pointer.positionChanged()) {
+                                      onValueChange((pointer.position.x / size.width).coerceIn(0f, 1f))
+                                      pointer.consume()
+                                  }
+                              }
+
+                              dragging = false
+                              onValueChangeFinished?.invoke()""").replace("\n", "\n")
+              old_drag = textwrap.indent(old_drag, " " * 20)
+              new_drag = textwrap.indent(textwrap.dedent("""\
+                  dragging = true
+                  val barW = size.width.toFloat().coerceAtLeast(1f)
+                  val initialFrac = (lastPosition.x / barW).coerceIn(0f, 1f)
+                  var unclamped = initialFrac
+                  var lastFrac = initialFrac
+                  var lastX = lastPosition.x
+                  val downY = lastPosition.y
+                  val fineThresholdPx = 48.dp.toPx()
+                  val ultraFineThresholdPx = 108.dp.toPx()
+                  val maxStretchPx = 14.dp.toPx()
+                  dragStartFraction = initialFrac
+                  dragFraction = initialFrac
+                  precisionScale = 1f
+                  overstretchPx = 0f
+                  onValueChange(initialFrac)
+
+                  while (stillDown) {
+                      val event = awaitPointerEvent()
+                      val pointer = event.changes.firstOrNull { it.id == down.id } ?: break
+                      if (!pointer.pressed) {
+                          pointer.consume()
+                          break
+                      }
+                      if (pointer.positionChanged()) {
+                          val dx = pointer.position.x - lastX
+                          lastX = pointer.position.x
+                          val vDist = abs(pointer.position.y - downY)
+                          val scale = when {
+                              vDist >= ultraFineThresholdPx -> 0.25f
+                              vDist >= fineThresholdPx -> 0.5f
+                              else -> 1f
+                          }
+                          precisionScale = scale
+                          unclamped = (unclamped + (dx / barW) * scale).coerceIn(-0.35f, 1.35f)
+                          val excess = when {
+                              unclamped < 0f -> unclamped
+                              unclamped > 1f -> unclamped - 1f
+                              else -> 0f
+                          }
+                          overstretchPx = tanh(excess.toDouble() * 4.5).toFloat() * maxStretchPx
+                          val nextFrac = unclamped.coerceIn(0f, 1f)
+                          if (nextFrac != lastFrac) {
+                              val hitEdge = (nextFrac <= 0f && lastFrac > 0f) || (nextFrac >= 1f && lastFrac < 1f)
+                              val win = windowNow
+                              val crossedWindow = win != null && win.endInclusive > win.start && (
+                                  (lastFrac < win.start && nextFrac >= win.start) ||
+                                      (lastFrac > win.start && nextFrac <= win.start) ||
+                                      (lastFrac < win.endInclusive && nextFrac >= win.endInclusive) ||
+                                      (lastFrac > win.endInclusive && nextFrac <= win.endInclusive)
+                                  )
+                              if (hitEdge || crossedWindow) {
+                                  haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                              }
+                              lastFrac = nextFrac
+                              dragFraction = nextFrac
+                              onValueChange(nextFrac)
+                          }
+                          pointer.consume()
+                      }
+                  }
+
+                  overstretchPx = 0f
+                  precisionScale = 1f
+                  dragging = false
+                  onValueChangeFinished?.invoke()"""), " " * 20)
+              ts = replace_once(ts, old_drag, new_drag, "ThinSlider.kt drag loop")
+              ts = replace_once(
+                  ts,
+                  "        Canvas(\n            Modifier\n                .fillMaxWidth()\n                .height(height)\n                .vibrantChrome(vibrant),\n        ) {",
+                  "        Canvas(\n            Modifier\n                .fillMaxWidth()\n                .height(height)\n                .graphicsLayer {\n"
+                  "                    val stretch = overstretchShown\n"
+                  "                    val w = size.width.coerceAtLeast(1f)\n"
+                  "                    translationX = stretch * 0.5f\n"
+                  "                    scaleX = (1f + (abs(stretch) / w) * 0.65f).coerceAtMost(1.06f)\n"
+                  "                    transformOrigin = TransformOrigin(if (stretch >= 0f) 0f else 1f, 0.5f)\n"
+                  "                }\n"
+                  "                .vibrantChrome(vibrant),\n        ) {",
+                  "ThinSlider.kt Canvas graphicsLayer",
+              )
+              ts = replace_once(
+                  ts,
+                  "            if (filled > 0f) {\n                val alpha = if (dragging) activeColor.alpha else mixPulse?.alpha(activeColor.alpha) ?: activeColor.alpha\n                drawRoundRect(\n                    color = activeColor.copy(alpha = alpha),\n                    size = Size(\n                        filled.coerceAtLeast(size.height * fillFactor).coerceAtMost(size.width),\n                        size.height,\n                    ),\n                    cornerRadius = radius,\n                )\n            }",
+                  "            if (filled > 0f) {\n"
+                  "                val fillWidth = filled.coerceAtLeast(size.height * fillFactor).coerceAtMost(size.width)\n"
+                  "                if (glowAlpha > 0.01f && !sheenVisible) {\n"
+                  "                    val padX = 2.dp.toPx()\n"
+                  "                    val padY = 3.dp.toPx()\n"
+                  "                    drawRoundRect(\n"
+                  "                        color = activeColor.copy(alpha = 0.22f * glowAlpha),\n"
+                  "                        topLeft = Offset(-padX, -padY),\n"
+                  "                        size = Size((fillWidth + padX * 2f).coerceAtMost(size.width + padX * 2f), size.height + padY * 2f),\n"
+                  "                        cornerRadius = CornerRadius((size.height + padY * 2f) / 2f),\n"
+                  "                    )\n"
+                  "                }\n"
+                  "                val alpha = if (dragging) activeColor.alpha else mixPulse?.alpha(activeColor.alpha) ?: activeColor.alpha\n"
+                  "                drawRoundRect(\n"
+                  "                    color = activeColor.copy(alpha = alpha),\n"
+                  "                    size = Size(fillWidth, size.height),\n"
+                  "                    cornerRadius = radius,\n"
+                  "                )\n"
+                  "            }",
+                  "ThinSlider.kt active glow",
+              )
+              pill_code = textwrap.indent(textwrap.dedent("""\
+                  if (dragging && durationMs > 0L) {
+                      val pillText = formatScrubPill(dragFraction, dragStartFraction, durationMs, precisionScale)
+                      Box(
+                          modifier = Modifier
+                              .align(Alignment.TopStart)
+                              .offset {
+                                  val approxHalfPx = 56.dp.roundToPx()
+                                  val maxLeft = (barWidthPx - approxHalfPx * 2).coerceAtLeast(0)
+                                  val x = ((barWidthPx * dragFraction).roundToInt() - approxHalfPx).coerceIn(0, maxLeft)
+                                  IntOffset(x, (-30).dp.roundToPx())
+                              }
+                              .background(Color.Black.copy(alpha = 0.72f), RoundedCornerShape(50))
+                              .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(50))
+                              .padding(horizontal = 10.dp, vertical = 4.dp),
+                      ) {
+                          Text(
+                              text = pillText,
+                              color = Color.White,
+                              fontSize = 11.sp,
+                              fontWeight = FontWeight.SemiBold,
+                              maxLines = 1,
+                          )
+                      }
+                  }
+                  // Composed only while switching or mixing."""), " " * 8)
+              ts = replace_once(ts, "        // Composed only while switching or mixing.", pill_code, "ThinSlider.kt scrub pill")
+              ts = ts.rstrip("\n") + "\n\n" + textwrap.dedent("""\
+                  private fun formatScrubPill(fraction: Float, startFraction: Float, durationMs: Long, scale: Float): String {
+                      val curMs = (fraction.coerceIn(0f, 1f) * durationMs).roundToLong()
+                      val deltaMs = ((fraction - startFraction) * durationMs).roundToLong()
+                      val sign = if (deltaMs >= 0L) "+" else "-"
+                      val speed = when {
+                          scale <= 0.3f -> " · 0.25x"
+                          scale <= 0.6f -> " · 0.5x"
+                          else -> ""
+                      }
+                      return "${formatSliderTime(curMs)} ($sign${formatSliderTime(abs(deltaMs))})$speed"
+                  }
+
+                  private fun formatSliderTime(ms: Long): String {
+                      val total = (ms.coerceAtLeast(0L) / 1000L)
+                      val h = total / 3600L
+                      val m = (total % 3600L) / 60L
+                      val s = total % 60L
+                      val sec = if (s < 10L) "0$s" else "$s"
+                      return if (h > 0L) {
+                          val min = if (m < 10L) "0$m" else "$m"
+                          "$h:$min:$sec"
+                      } else {
+                          "$m:$sec"
+                      }
+                  }
+              """)
+              open(ts_path, "w", encoding="utf-8").write(ts)
+              print("slider_fx: ThinSlider.kt patched")
+
+          # ---------- PlayerControls.kt ----------
+          pc_path = os.path.join(D, "PlayerControls.kt")
+          pc = open(pc_path, encoding="utf-8").read()
+          if "VolumeMute" in pc:
+              print("slider_fx: PlayerControls.kt already patched (skip)")
+          else:
+              pc = ensure_imports(pc, [
+                  "import androidx.compose.material.icons.automirrored.rounded.VolumeMute",
+                  "import androidx.compose.runtime.SideEffect",
+                  "import androidx.compose.runtime.mutableFloatStateOf",
+                  "import androidx.compose.runtime.rememberCoroutineScope",
+                  "import androidx.compose.ui.hapticfeedback.HapticFeedbackType",
+                  "import androidx.compose.ui.platform.LocalHapticFeedback",
+                  "import kotlinx.coroutines.launch",
+              ])
+              pc = replace_once(
+                  pc,
+                  "            onValueChangeFinished = onScrubFinished,\n            loading = loading,\n",
+                  "            onValueChangeFinished = onScrubFinished,\n            durationMs = durationMs,\n            loading = loading,\n",
+                  "PlayerControls.kt PlayerScrubber durationMs",
+              )
+              old_vol = textwrap.indent(textwrap.dedent("""\
+                  val volumeEffect = rememberBarEffect()
+                  val chrome = LocalPlayerChrome.current
+                  Row(
+                      modifier = Modifier.fillMaxWidth(),
+                      verticalAlignment = Alignment.CenterVertically,
+                  ) {
+                      Icon(
+                          Icons.AutoMirrored.Rounded.VolumeDown,
+                          contentDescription = null,
+                          tint = if (chrome) brightRowInk() else chromeWhite(0.5f),
+                          modifier = Modifier.size(20.dp).brightRowChrome(chrome),
+                      )
+                      Spacer(Modifier.width(10.dp))
+                      val ink = sliderInk()
+                      ThinSlider(
+                          value = value(),
+                          onValueChange = onValueChange,
+                          onValueChangeFinished = onValueChangeFinished,
+                          idleHeight = 6.dp,
+                          activeHeight = 10.dp,
+                          effect = volumeEffect,
+                          modifier = Modifier.weight(1f),
+                          vibrant = ink != null,
+                          activeColor = ink?.active ?: Color.White.copy(alpha = 0.92f),
+                          inactiveColor = ink?.inactive ?: Color.White.copy(alpha = 0.26f),
+                      )
+                      Spacer(Modifier.width(10.dp))
+                      Icon(
+                          Icons.AutoMirrored.Rounded.VolumeUp,
+                          contentDescription = null,
+                          tint = if (chrome) brightRowInk() else chromeWhite(0.5f),
+                          modifier = Modifier.size(20.dp).brightRowChrome(chrome),
+                      )
+                  }"""), " " * 4)
+              new_vol = textwrap.indent(textwrap.dedent("""\
+                  val volumeEffect = rememberBarEffect()
+                  val chrome = LocalPlayerChrome.current
+                  val current = value().coerceIn(0f, 1f)
+                  val muted = current <= 0.001f
+                  val atMax = current >= 0.999f
+                  var lastNonZero by remember { mutableFloatStateOf(1f) }
+                  SideEffect { if (current > 0.01f) lastNonZero = current }
+                  val haptics = LocalHapticFeedback.current
+                  val scope = rememberCoroutineScope()
+                  val leftBounce = remember { Animatable(1f) }
+                  val rightBounce = remember { Animatable(1f) }
+                  var wasMuted by remember { mutableStateOf(muted) }
+                  var wasAtMax by remember { mutableStateOf(atMax) }
+                  LaunchedEffect(muted) {
+                      if (muted != wasMuted) {
+                          wasMuted = muted
+                          leftBounce.snapTo(if (muted) 0.78f else 1.18f)
+                          leftBounce.animateTo(1f, spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium))
+                      }
+                  }
+                  LaunchedEffect(atMax) {
+                      if (atMax && !wasAtMax) {
+                          rightBounce.snapTo(1.24f)
+                          rightBounce.animateTo(1f, spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium))
+                      }
+                      wasAtMax = atMax
+                  }
+                  Row(
+                      modifier = Modifier.fillMaxWidth(),
+                      verticalAlignment = Alignment.CenterVertically,
+                  ) {
+                      Icon(
+                          if (muted) Icons.AutoMirrored.Rounded.VolumeMute else Icons.AutoMirrored.Rounded.VolumeDown,
+                          contentDescription = null,
+                          tint = if (chrome) brightRowInk() else chromeWhite(0.5f),
+                          modifier = Modifier
+                              .size(20.dp)
+                              .graphicsLayer {
+                                  scaleX = leftBounce.value
+                                  scaleY = leftBounce.value
+                              }
+                              .clickable(
+                                  interactionSource = remember { MutableInteractionSource() },
+                                  indication = null,
+                              ) {
+                                  val target = if (muted) lastNonZero.coerceIn(0.15f, 1f) else {
+                                      lastNonZero = current
+                                      0f
+                                  }
+                                  haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                  onValueChange(target)
+                                  onValueChangeFinished()
+                                  scope.launch {
+                                      leftBounce.snapTo(0.78f)
+                                      leftBounce.animateTo(1f, spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium))
+                                  }
+                              }
+                              .brightRowChrome(chrome),
+                      )
+                      Spacer(Modifier.width(10.dp))
+                      val ink = sliderInk()
+                      ThinSlider(
+                          value = current,
+                          onValueChange = onValueChange,
+                          onValueChangeFinished = onValueChangeFinished,
+                          idleHeight = 6.dp,
+                          activeHeight = 10.dp,
+                          effect = volumeEffect,
+                          modifier = Modifier.weight(1f),
+                          vibrant = ink != null,
+                          activeColor = ink?.active ?: Color.White.copy(alpha = 0.92f),
+                          inactiveColor = ink?.inactive ?: Color.White.copy(alpha = 0.26f),
+                      )
+                      Spacer(Modifier.width(10.dp))
+                      Icon(
+                          Icons.AutoMirrored.Rounded.VolumeUp,
+                          contentDescription = null,
+                          tint = if (chrome) brightRowInk() else chromeWhite(0.5f),
+                          modifier = Modifier
+                              .size(20.dp)
+                              .graphicsLayer {
+                                  scaleX = rightBounce.value
+                                  scaleY = rightBounce.value
+                              }
+                              .clickable(
+                                  interactionSource = remember { MutableInteractionSource() },
+                                  indication = null,
+                              ) {
+                                  val target = (current + 0.1f).coerceAtMost(1f)
+                                  haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                  onValueChange(target)
+                                  onValueChangeFinished()
+                                  scope.launch {
+                                      rightBounce.snapTo(1.22f)
+                                      rightBounce.animateTo(1f, spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium))
+                                  }
+                              }
+                              .brightRowChrome(chrome),
+                      )
+                  }"""), " " * 4)
+              pc = replace_once(pc, old_vol, new_vol, "PlayerControls.kt VolumeRow")
+              open(pc_path, "w", encoding="utf-8").write(pc)
+              print("slider_fx: PlayerControls.kt patched")
+          SLIDER_FX_EOF
+          python3 "$RUNNER_TEMP/slider_fx_patch.py"
+          echo "- Slider FX: rubber-band, haptic biên & mép mix, precision scrub (0.5x/0.25x) + pill thời gian, active glow, mute toggle + spring loa." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Automix Pro (mid-dip vocal pocket + nút nghe thử mix)
+        if: ${{ inputs.automix_pro }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/automix_pro_patch.py" <<'AUTOMIX_PRO_EOF'
+          """Bit-dev: Automix Pro — subtle mid-dip (~1 kHz, up to -4.5 dB) on outgoing deck + Preview mix button."""
+          import os, sys
+
+          def replace_once(s, old, new, label):
+              if new in s:
+                  return s
+              n = s.count(old)
+              if n != 1:
+                  sys.exit(f"::error::automix_pro: {label} expected 1 match of {old.strip()[:70]!r}, found {n}")
+              return s.replace(old, new, 1)
+
+          # ---------- native/loopmix/loop_mix_renderer.h ----------
+          hp = "native/loopmix/loop_mix_renderer.h"
+          h = open(hp, encoding="utf-8").read()
+          if "Biquad midDip;" in h:
+              print("automix_pro: loop_mix_renderer.h already patched (skip)")
+          else:
+              if "void peaking(" not in h:
+                  h = replace_once(
+                      h,
+                      "  void highPass(double sampleRate, double frequency, double q);\n",
+                      "  void peaking(double sampleRate, double frequency, double gainDb, double q);\n"
+                      "  void highPass(double sampleRate, double frequency, double q);\n",
+                      "loop_mix_renderer.h peaking decl",
+                  )
+              h = replace_once(
+                  h,
+                  "  Biquad highPass;\n",
+                  "  Biquad highPass;\n  Biquad midDip;\n",
+                  "loop_mix_renderer.h midDip field",
+              )
+              h = replace_once(
+                  h,
+                  "  float highPassFreq = 0;\n",
+                  "  float highPassFreq = 0;\n  float midDipDb = 0;\n",
+                  "loop_mix_renderer.h midDipDb field",
+              )
+              open(hp, "w", encoding="utf-8").write(h)
+              print("automix_pro: loop_mix_renderer.h patched")
+
+          # ---------- native/loopmix/loop_mix_renderer.cpp ----------
+          cp = "native/loopmix/loop_mix_renderer.cpp"
+          c = open(cp, encoding="utf-8").read()
+          if "deck.midDip" in c:
+              print("automix_pro: loop_mix_renderer.cpp already patched (skip)")
+          else:
+              if "void Biquad::peaking(" not in c:
+                  c = replace_once(
+                      c,
+                      "void Biquad::highPass(double sampleRate, double frequency, double q) {\n",
+                      "void Biquad::peaking(double sampleRate, double frequency, double gainDb, double q) {\n"
+                      "  const double a = std::pow(10.0, gainDb / 40.0);\n"
+                      "  const double w0 = 2 * kPi * frequency / sampleRate;\n"
+                      "  const double cosw = std::cos(w0), sinw = std::sin(w0);\n"
+                      "  const double alpha = sinw / (2 * q);\n"
+                      "  const double a0 = 1 + alpha / a;\n"
+                      "  b0 = float((1 + alpha * a) / a0);\n"
+                      "  b1 = float(-2 * cosw / a0);\n"
+                      "  b2 = float((1 - alpha * a) / a0);\n"
+                      "  a1 = float(-2 * cosw / a0);\n"
+                      "  a2 = float((1 - alpha / a) / a0);\n"
+                      "}\n\n"
+                      "void Biquad::highPass(double sampleRate, double frequency, double q) {\n",
+                      "loop_mix_renderer.cpp peaking impl",
+                  )
+              c = replace_once(
+                  c,
+                  "    deck.finished = deck.left.empty() || deck.knotTimes.size() < 2;\n",
+                  "    deck.finished = deck.left.empty() || deck.knotTimes.size() < 2;\n"
+                  "    deck.midDip.bypass();\n"
+                  "    deck.midDipDb = 0;\n",
+                  "loop_mix_renderer.cpp prepare midDip",
+              )
+              if "deck.midDb.empty()" in c:
+                  c = replace_once(
+                      c,
+                      "    const float g0 = deck.gain.empty() ? 1.f : deck.gain.at(t0);\n",
+                      "    // Subtle vocal-pocket dip on the outgoing deck as it fades out when no explicit mid EQ curve is set.\n"
+                      "    if (!deck.runOn && !deck.gain.empty() && deck.midDb.empty()) {\n"
+                      "      const float gDip = std::clamp(deck.gain.at(tMid), 0.f, 1.f);\n"
+                      "      const float dipDb = -4.5f * (1.f - gDip);\n"
+                      "      if (std::abs(dipDb - deck.midDipDb) > kFlatDb) {\n"
+                      "        deck.midDipDb = dipDb;\n"
+                      "        if (std::abs(dipDb) < kFlatDb) {\n"
+                      "          deck.midDip.bypass();\n"
+                      "        } else {\n"
+                      "          deck.midDip.peaking(sr, kMidHz, dipDb, kMidQ);\n"
+                      "        }\n"
+                      "      }\n"
+                      "    }\n"
+                      "    const float g0 = deck.gain.empty() ? 1.f : deck.gain.at(t0);\n",
+                      "loop_mix_renderer.cpp midDip update (stem-mix)",
+                  )
+                  c = replace_once(
+                      c,
+                      "      l = deck.lowPass.tick(0, l);\n      r = deck.lowPass.tick(1, r);\n",
+                      "      l = deck.lowPass.tick(0, l);\n      r = deck.lowPass.tick(1, r);\n"
+                      "      l = deck.midDip.tick(0, l);\n      r = deck.midDip.tick(1, r);\n",
+                      "loop_mix_renderer.cpp midDip tick (stem-mix)",
+                  )
+              else:
+                  c = replace_once(
+                      c,
+                      "    const float g0 = deck.gain.empty() ? 1.f : deck.gain.at(t0);\n",
+                      "    if (!deck.runOn && !deck.gain.empty()) {\n"
+                      "      const float gDip = std::clamp(deck.gain.at((t0 + t1) / 2), 0.f, 1.f);\n"
+                      "      const float dipDb = -4.5f * (1.f - gDip);\n"
+                      "      if (std::abs(dipDb - deck.midDipDb) > 0.05f) {\n"
+                      "        deck.midDipDb = dipDb;\n"
+                      "        if (std::abs(dipDb) < 0.05f) {\n"
+                      "          deck.midDip.bypass();\n"
+                      "        } else {\n"
+                      "          deck.midDip.peaking(sr, 1000.0, dipDb, 0.8);\n"
+                      "        }\n"
+                      "      }\n"
+                      "    }\n"
+                      "    const float g0 = deck.gain.empty() ? 1.f : deck.gain.at(t0);\n",
+                      "loop_mix_renderer.cpp midDip update (plain)",
+                  )
+                  c = replace_once(
+                      c,
+                      "      l = deck.highPass.tick(0, l);\n      r = deck.highPass.tick(1, r);\n",
+                      "      l = deck.highPass.tick(0, l);\n      r = deck.highPass.tick(1, r);\n"
+                      "      l = deck.midDip.tick(0, l);\n      r = deck.midDip.tick(1, r);\n",
+                      "loop_mix_renderer.cpp midDip tick (plain)",
+                  )
+              open(cp, "w", encoding="utf-8").write(c)
+              print("automix_pro: loop_mix_renderer.cpp patched")
+
+          # ---------- sharedUi strings ----------
+          for path, val in (
+              ("sharedUi/src/commonMain/composeResources/values/strings.xml", "Preview mix"),
+              ("sharedUi/src/commonMain/composeResources/values-vi/strings.xml", "Nghe thử mix"),
+          ):
+              s = open(path, encoding="utf-8").read()
+              if 'name="mix_edit_preview"' not in s:
+                  s = replace_once(
+                      s,
+                      "</resources>",
+                      f'    <string name="mix_edit_preview">{val}</string>\n</resources>',
+                      f"{path} mix_edit_preview",
+                  )
+                  open(path, "w", encoding="utf-8").write(s)
+
+          # ---------- MixViewPopup.kt ----------
+          mp = "sharedUi/src/jvmSharedMain/kotlin/com/music/bitchord/ui/player/MixViewPopup.kt"
+          m = open(mp, encoding="utf-8").read()
+          if "mix_edit_preview" in m:
+              print("automix_pro: MixViewPopup.kt already patched (skip)")
+          else:
+              m = replace_once(
+                  m,
+                  "internal fun MixViewPopup(\n    view: MixTransitionView?,\n    visible: Boolean,\n    /** False once the blend has finished: the popup stays up on its last frame, without a playhead. */\n    live: Boolean,\n    hazeState: HazeState,\n    onDismiss: () -> Unit,\n    modifier: Modifier = Modifier,\n) {",
+                  "internal fun MixViewPopup(\n    view: MixTransitionView?,\n    visible: Boolean,\n    /** False once the blend has finished: the popup stays up on its last frame, without a playhead. */\n    live: Boolean,\n    hazeState: HazeState,\n    onDismiss: () -> Unit,\n    onPreview: ((MixTransitionView) -> Unit)? = null,\n    modifier: Modifier = Modifier,\n) {",
+                  "MixViewPopup.kt MixViewPopup signature",
+              )
+              m = replace_once(
+                  m,
+                  "                MixViewContent(view ?: PlaceholderView, progress, live)\n",
+                  "                val canPreview = view != null && !live && onPreview != null && view.outgoing.durationMs > 0L && view.outStart > 0.0\n"
+                  "                MixViewContent(\n"
+                  "                    view ?: PlaceholderView,\n"
+                  "                    progress,\n"
+                  "                    live,\n"
+                  "                    onPreview = if (canPreview) ({ onPreview!!(view!!) }) else null,\n"
+                  "                )\n",
+                  "MixViewPopup.kt MixViewContent call",
+              )
+              m = replace_once(
+                  m,
+                  "internal fun MixViewContent(view: MixTransitionView, progress: State<Float>, live: Boolean = true) {\n",
+                  "internal fun MixViewContent(\n    view: MixTransitionView,\n    progress: State<Float>,\n    live: Boolean = true,\n    onPreview: (() -> Unit)? = null,\n) {\n",
+                  "MixViewPopup.kt MixViewContent signature",
+              )
+              m = replace_once(
+                  m,
+                  "        if (view.editable) {\n            Spacer(Modifier.height(12.dp))\n            MixEditor(view)\n        }\n",
+                  "        if (onPreview != null) {\n"
+                  "            Spacer(Modifier.height(10.dp))\n"
+                  "            Box(\n"
+                  "                modifier = Modifier\n"
+                  "                    .fillMaxWidth()\n"
+                  "                    .padding(horizontal = 14.dp)\n"
+                  "                    .height(38.dp)\n"
+                  "                    .clip(RoundedCornerShape(12.dp))\n"
+                  "                    .background(FrameColor.copy(alpha = 0.24f))\n"
+                  "                    .clickable(onClick = onPreview),\n"
+                  "                contentAlignment = Alignment.Center,\n"
+                  "            ) {\n"
+                  "                Text(\n"
+                  "                    text = \"\\u25B6  \" + stringResource(Res.string.mix_edit_preview),\n"
+                  "                    color = Color.White,\n"
+                  "                    fontSize = 13.sp,\n"
+                  "                    fontWeight = FontWeight.SemiBold,\n"
+                  "                )\n"
+                  "            }\n"
+                  "        }\n"
+                  "        if (view.editable) {\n            Spacer(Modifier.height(12.dp))\n            MixEditor(view)\n        }\n",
+                  "MixViewPopup.kt preview button",
+              )
+              m = replace_once(
+                  m,
+                  "internal fun MixViewOverlay(hazeState: HazeState) {\n",
+                  "internal fun MixViewOverlay(\n    hazeState: HazeState,\n    onPreview: ((MixTransitionView) -> Unit)? = null,\n) {\n",
+                  "MixViewPopup.kt MixViewOverlay signature",
+              )
+              m = replace_once(
+                  m,
+                  "        hazeState = hazeState,\n        onDismiss = { MixViewRequest.open = false },\n    )\n",
+                  "        hazeState = hazeState,\n        onDismiss = { MixViewRequest.open = false },\n        onPreview = onPreview,\n    )\n",
+                  "MixViewPopup.kt MixViewOverlay call",
+              )
+              open(mp, "w", encoding="utf-8").write(m)
+              print("automix_pro: MixViewPopup.kt patched")
+
+          # ---------- NowPlayingScreen.kt ----------
+          np = "sharedUi/src/jvmSharedMain/kotlin/com/music/bitchord/ui/player/NowPlayingScreen.kt"
+          n = open(np, encoding="utf-8").read()
+          if "onPreview =" in n:
+              print("automix_pro: NowPlayingScreen.kt already patched (skip)")
+          else:
+              n = replace_once(
+                  n,
+                  "        MixViewOverlay(hazeState = playerHaze)\n",
+                  "        MixViewOverlay(\n"
+                  "            hazeState = playerHaze,\n"
+                  "            onPreview = { targetView ->\n"
+                  "                val durMs = targetView.outgoing.durationMs\n"
+                  "                if (durMs > 0L) {\n"
+                  "                    val targetSec = (targetView.outStart - 6.0).coerceAtLeast(0.0)\n"
+                  "                    val fraction = (targetSec * 1000.0 / durMs.toDouble()).toFloat().coerceIn(0f, 1f)\n"
+                  "                    MixViewRequest.open = false\n"
+                  "                    onSeekFraction(fraction)\n"
+                  "                }\n"
+                  "            },\n"
+                  "        )\n",
+                  "NowPlayingScreen.kt MixViewOverlay onPreview",
+              )
+              open(np, "w", encoding="utf-8").write(n)
+              print("automix_pro: NowPlayingScreen.kt patched")
+          AUTOMIX_PRO_EOF
+          python3 "$RUNNER_TEMP/automix_pro_patch.py"
+          echo "- Automix Pro: mid-dip vocal pocket (~1 kHz, tối đa -4.5 dB trên bài cũ khi fade out) + nút Nghe thử mix." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Lockscreen Pro (scrim đỉnh tự động, parallax 3D, snap giữa, 3 mẫu nhanh)
+        if: ${{ inputs.lockscreen_pro && inputs.lockscreen_v2 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/lockscreen_pro_patch.py" <<'LOCKSCREEN_PRO_EOF'
+          """Bit-dev: Lockscreen Pro — topLuminance scrim, 3D rotation-vector parallax, center snap + haptic, 3 presets."""
+          import os, sys, textwrap
+
+          D = "app/src/main/java/com/music/bitchord/lockscreen/"
+
+          def replace_once(s, old, new, label):
+              if new in s:
+                  return s
+              n = s.count(old)
+              if n != 1:
+                  sys.exit(f"::error::lockscreen_pro: {label} expected 1 match of {old.strip()[:70]!r}, found {n}")
+              return s.replace(old, new, 1)
+
+          def ensure_imports(s, imports):
+              lines = s.splitlines(keepends=True)
+              last_imp = -1
+              for i, line in enumerate(lines):
+                  if line.startswith("import "):
+                      last_imp = i
+              if last_imp < 0:
+                  sys.exit("::error::lockscreen_pro: no import section found")
+              add = [imp + "\n" for imp in imports if (imp + "\n") not in s]
+              if not add:
+                  return s
+              return "".join(lines[:last_imp + 1] + add + lines[last_imp + 1:])
+
+          # ---------- LockGlassTint.kt (optional: only if glass_tint enabled) ----------
+          tint_path = os.path.join(D, "LockGlassTint.kt")
+          has_tint = os.path.isfile(tint_path)
+          if has_tint:
+              t = open(tint_path, encoding="utf-8").read()
+              if "topLuminance" in t:
+                  print("lockscreen_pro: LockGlassTint.kt already patched (skip)")
+              else:
+                  t = ensure_imports(t, [
+                      "import androidx.compose.animation.core.animateFloatAsState",
+                      "import androidx.compose.runtime.mutableFloatStateOf",
+                  ])
+                  t = replace_once(
+                      t,
+                      "internal object LockGlassTint {\n    var color: Color by mutableStateOf(Color.Transparent)\n}",
+                      "internal object LockGlassTint {\n    var color: Color by mutableStateOf(Color.Transparent)\n    var topLuminance: Float by mutableFloatStateOf(0f)\n}",
+                      "LockGlassTint.kt topLuminance prop",
+                  )
+                  t = replace_once(
+                      t,
+                      "    var target by remember { mutableStateOf(Color.Transparent) }\n    var sampledLive by remember { mutableStateOf(false) }\n",
+                      "    var target by remember { mutableStateOf(Color.Transparent) }\n    var topTarget by remember { mutableFloatStateOf(0f) }\n    var sampledLive by remember { mutableStateOf(false) }\n",
+                      "LockGlassTint.kt topTarget state",
+                  )
+                  t = replace_once(
+                      t,
+                      "            sampleBackdrop(view)?.let {\n                sampledLive = true\n                target = it\n            }\n            delay(700)\n",
+                      "            sampleBackdrop(view)?.let {\n                sampledLive = true\n                target = it\n            }\n            sampleTopLuminance(view)?.let { topTarget = it }\n            delay(700)\n",
+                      "LockGlassTint.kt sampleTopLuminance loop",
+                  )
+                  t = replace_once(
+                      t,
+                      "    val shown by animateColorAsState(target, tween(900), label = \"glassTint\")\n    SideEffect { LockGlassTint.color = shown }\n",
+                      "    val shown by animateColorAsState(target, tween(900), label = \"glassTint\")\n"
+                      "    val shownTopLum by animateFloatAsState(topTarget, tween(700), label = \"topLuminance\")\n"
+                      "    SideEffect {\n"
+                      "        LockGlassTint.color = shown\n"
+                      "        LockGlassTint.topLuminance = shownTopLum\n"
+                      "    }\n",
+                      "LockGlassTint.kt animate topLuminance",
+                  )
+                  t = t.rstrip("\n") + "\n\n" + textwrap.dedent("""\
+                      /** Samples average relative luminance (0..1) of the upper band behind the lock-screen clock. */
+                      private suspend fun sampleTopLuminance(view: View): Float? {
+                          val window = view.context.findActivity()?.window ?: return null
+                          val w = view.width
+                          val h = view.height
+                          if (w <= 0 || h <= 0) return null
+                          val at = IntArray(2)
+                          view.getLocationInWindow(at)
+                          val band = Rect(at[0] + (w * 0.10f).toInt(), at[1], at[0] + (w * 0.90f).toInt(), at[1] + (h * 0.26f).toInt())
+                          val bitmap = Bitmap.createBitmap(16, 12, Bitmap.Config.ARGB_8888)
+                          return suspendCancellableCoroutine { cont ->
+                              try {
+                                  PixelCopy.request(window, band, bitmap, { result ->
+                                      if (cont.isActive) cont.resume(if (result == PixelCopy.SUCCESS) averageLuminance(bitmap) else null)
+                                  }, Handler(Looper.getMainLooper()))
+                              } catch (e: Throwable) {
+                                  if (cont.isActive) cont.resume(null)
+                              }
+                          }
+                      }
+
+                      private fun averageLuminance(bitmap: Bitmap): Float {
+                          val w = bitmap.width
+                          val h = bitmap.height
+                          if (w <= 0 || h <= 0) return 0f
+                          val px = IntArray(w * h)
+                          bitmap.getPixels(px, 0, w, 0, 0, w, h)
+                          var sum = 0.0
+                          for (p in px) {
+                              val r = AndroidColor.red(p) / 255.0
+                              val g = AndroidColor.green(p) / 255.0
+                              val b = AndroidColor.blue(p) / 255.0
+                              sum += 0.2126 * r + 0.7152 * g + 0.0722 * b
+                          }
+                          return (sum / px.size.toDouble()).toFloat().coerceIn(0f, 1f)
+                      }
+                  """)
+                  open(tint_path, "w", encoding="utf-8").write(t)
+                  print("lockscreen_pro: LockGlassTint.kt patched")
+
+          # ---------- LockScreenActivity.kt ----------
+          la_path = os.path.join(D, "LockScreenActivity.kt")
+          la = open(la_path, encoding="utf-8").read()
+          if "rememberLockParallax" in la:
+              print("lockscreen_pro: LockScreenActivity.kt already patched (skip)")
+          else:
+              la = ensure_imports(la, [
+                  "import android.hardware.Sensor",
+                  "import android.hardware.SensorEvent",
+                  "import android.hardware.SensorEventListener",
+                  "import android.hardware.SensorManager",
+                  "import android.os.PowerManager",
+                  "import androidx.compose.foundation.layout.fillMaxHeight",
+                  "import androidx.compose.runtime.DisposableEffect",
+                  "import androidx.compose.runtime.State",
+                  "import androidx.compose.ui.geometry.Offset",
+                  "import androidx.compose.ui.platform.LocalDensity",
+              ])
+              state_block = (
+                  "    val parallaxPx = with(LocalDensity.current) { 8.dp.toPx() }\n"
+                  "    val clockParallaxPx = with(LocalDensity.current) { 4.dp.toPx() }\n"
+                  "    val parallaxOffset = rememberLockParallax(active)\n"
+              )
+              if has_tint:
+                  state_block += (
+                      "    val topLum = LockGlassTint.topLuminance\n"
+                      "    val topBoost by animateFloatAsState(\n"
+                      "        targetValue = if (topLum > 0.56f) ((topLum - 0.56f) / 0.44f).coerceIn(0f, 1f) else 0f,\n"
+                      "        animationSpec = tween(durationMillis = 420),\n"
+                      "        label = \"clockScrimBoost\",\n"
+                      "    )\n"
+                  )
+              la = replace_once(
+                  la,
+                  "    val grain = rememberGrainBrush()\n",
+                  "    val grain = rememberGrainBrush()\n" + state_block,
+                  "LockScreenActivity.kt parallax + topBoost state",
+              )
+              la = replace_once(
+                  la,
+                  "        Box(Modifier.fillMaxSize().graphicsLayer { applyTrackFx(trackFx, fxProgress.value) }) {\n",
+                  "        Box(\n"
+                  "            Modifier.fillMaxSize().graphicsLayer {\n"
+                  "                val p = parallaxOffset.value\n"
+                  "                scaleX = 1.05f\n"
+                  "                scaleY = 1.05f\n"
+                  "                translationX = -p.x * parallaxPx\n"
+                  "                translationY = -p.y * parallaxPx\n"
+                  "                applyTrackFx(trackFx, fxProgress.value)\n"
+                  "            },\n"
+                  "        ) {\n",
+                  "LockScreenActivity.kt backdrop parallax",
+              )
+              if has_tint:
+                  la = replace_once(
+                      la,
+                      "        Box(Modifier.fillMaxSize().background(scrim))\n",
+                      "        Box(Modifier.fillMaxSize().background(scrim))\n"
+                      "        if (topBoost > 0.01f) {\n"
+                      "            Box(\n"
+                      "                Modifier\n"
+                      "                    .fillMaxWidth()\n"
+                      "                    .fillMaxHeight(0.38f)\n"
+                      "                    .background(\n"
+                      "                        Brush.verticalGradient(\n"
+                      "                            0f to Color.Black.copy(alpha = 0.52f * topBoost),\n"
+                      "                            0.55f to Color.Black.copy(alpha = 0.24f * topBoost),\n"
+                      "                            1f to Color.Transparent,\n"
+                      "                        ),\n"
+                      "                    ),\n"
+                      "            )\n"
+                      "        }\n",
+                      "LockScreenActivity.kt top scrim",
+                  )
+              la = replace_once(
+                  la,
+                  "                                translationX = clockOffsetX * hostView.width\n"
+                  "                                translationY = clockOffsetY * hostView.height\n",
+                  "                                val p = parallaxOffset.value\n"
+                  "                                translationX = clockOffsetX * hostView.width + p.x * clockParallaxPx\n"
+                  "                                translationY = clockOffsetY * hostView.height + p.y * clockParallaxPx\n",
+                  "LockScreenActivity.kt clock parallax",
+              )
+              la = la.rstrip("\n") + "\n\n" + textwrap.dedent("""\
+                  /** Reads device tilt from [Sensor.TYPE_ROTATION_VECTOR] as a smoothed -1..1 offset; disabled in power-save mode. */
+                  @Composable
+                  private fun rememberLockParallax(active: Boolean): State<Offset> {
+                      val context = LocalContext.current
+                      val state = remember { mutableStateOf(Offset.Zero) }
+                      DisposableEffect(active, context) {
+                          val power = context.getSystemService(PowerManager::class.java)
+                          val sensors = context.getSystemService(SensorManager::class.java)
+                          val rotation = sensors?.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
+                          if (!active || power?.isPowerSaveMode == true || sensors == null || rotation == null) {
+                              state.value = Offset.Zero
+                              return@DisposableEffect onDispose {}
+                          }
+                          val matrix = FloatArray(9)
+                          val angles = FloatArray(3)
+                          var baseRoll: Float? = null
+                          var basePitch: Float? = null
+                          var smoothX = 0f
+                          var smoothY = 0f
+                          val listener = object : SensorEventListener {
+                              override fun onSensorChanged(event: SensorEvent) {
+                                  SensorManager.getRotationMatrixFromVector(matrix, event.values)
+                                  SensorManager.getOrientation(matrix, angles)
+                                  val pitch = angles[1]
+                                  val roll = angles[2]
+                                  if (baseRoll == null || basePitch == null) {
+                                      baseRoll = roll
+                                      basePitch = pitch
+                                      return
+                                  }
+                                  val targetX = ((roll - baseRoll!!) / 0.38f).coerceIn(-1f, 1f)
+                                  val targetY = ((pitch - basePitch!!) / 0.38f).coerceIn(-1f, 1f)
+                                  smoothX += (targetX - smoothX) * 0.14f
+                                  smoothY += (targetY - smoothY) * 0.14f
+                                  state.value = Offset(smoothX, smoothY)
+                              }
+
+                              override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+                          }
+                          sensors.registerListener(listener, rotation, SensorManager.SENSOR_DELAY_GAME)
+                          onDispose {
+                              sensors.unregisterListener(listener)
+                              state.value = Offset.Zero
+                          }
+                      }
+                      return state
+                  }
+              """)
+              open(la_path, "w", encoding="utf-8").write(la)
+              print("lockscreen_pro: LockScreenActivity.kt patched")
+
+          # ---------- LockPicker.kt ----------
+          lp_path = os.path.join(D, "LockPicker.kt")
+          lp = open(lp_path, encoding="utf-8").read()
+          if "PresetChip" in lp:
+              print("lockscreen_pro: LockPicker.kt already patched (skip)")
+          else:
+              lp = ensure_imports(lp, [
+                  "import androidx.compose.runtime.getValue",
+                  "import androidx.compose.runtime.mutableStateOf",
+                  "import androidx.compose.runtime.setValue",
+                  "import androidx.compose.ui.hapticfeedback.HapticFeedbackType",
+                  "import androidx.compose.ui.platform.LocalHapticFeedback",
+              ])
+              lp = replace_once(
+                  lp,
+                  "    val clockXNow = androidx.compose.runtime.rememberUpdatedState(clockX)\n    val clockYNow = androidx.compose.runtime.rememberUpdatedState(clockY)\n",
+                  "    val clockXNow = androidx.compose.runtime.rememberUpdatedState(clockX)\n"
+                  "    val clockYNow = androidx.compose.runtime.rememberUpdatedState(clockY)\n"
+                  "    val haptics = LocalHapticFeedback.current\n"
+                  "    var snappedCenter by remember { mutableStateOf(kotlin.math.abs(clockX) <= 0.025f) }\n"
+                  "    fun snapClockX(raw: Float): Float {\n"
+                  "        val inZone = raw in -0.025f..0.025f\n"
+                  "        if (inZone && !snappedCenter) {\n"
+                  "            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)\n"
+                  "        }\n"
+                  "        snappedCenter = inZone\n"
+                  "        return if (inZone) 0f else raw\n"
+                  "    }\n",
+                  "LockPicker.kt snapClockX helper",
+              )
+              lp = replace_once(
+                  lp,
+                  "                    onClockPos(\n                        (clockXNow.value + drag.x / size.width).coerceIn(-0.5f, 0.5f),\n                        (clockYNow.value + drag.y / size.height).coerceIn(-0.1f, 0.8f),\n                    )\n",
+                  "                    onClockPos(\n                        snapClockX((clockXNow.value + drag.x / size.width).coerceIn(-0.5f, 0.5f)),\n                        (clockYNow.value + drag.y / size.height).coerceIn(-0.1f, 0.8f),\n                    )\n",
+                  "LockPicker.kt drag snap",
+              )
+              lp = replace_once(
+                  lp,
+                  "                ClockSlider(R.string.lock_clock_pos_x, clockX, -0.5f..0.5f, \"${Math.round(clockX * 100f)}\") { onClockPos(it, clockY) }\n",
+                  "                ClockSlider(R.string.lock_clock_pos_x, clockX, -0.5f..0.5f, \"${Math.round(clockX * 100f)}\") { onClockPos(snapClockX(it), clockY) }\n",
+                  "LockPicker.kt slider snap",
+              )
+              presets_ui = textwrap.indent(textwrap.dedent("""\
+                  Spacer(Modifier.height(10.dp))
+                  Text(
+                      text = stringResource(R.string.lock_preset_title),
+                      color = Color.White.copy(alpha = 0.68f),
+                      fontSize = 13.sp,
+                      modifier = Modifier.padding(horizontal = 24.dp),
+                  )
+                  Spacer(Modifier.height(6.dp))
+                  Row(
+                      modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+                      horizontalArrangement = Arrangement.spacedBy(8.dp),
+                  ) {
+                      PresetChip(stringResource(R.string.lock_preset_minimal), selected == LockClockStyle.PLAIN_LINE && !fullCover, Modifier.weight(1f)) {
+                          haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                          onSelect(LockClockStyle.PLAIN_LINE)
+                          onClockScale(0.85f)
+                          onClockPos(0f, 0f)
+                          onFullCover(false)
+                          onShowClock(true)
+                          onShowPlayer(true)
+                      }
+                      PresetChip(stringResource(R.string.lock_preset_poster), selected == LockClockStyle.TALL_STACK && fullCover, Modifier.weight(1f)) {
+                          haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                          onSelect(LockClockStyle.TALL_STACK)
+                          onClockScale(1.25f)
+                          onClockPos(0f, 0.04f)
+                          onFullCover(true)
+                          onShowClock(true)
+                          onShowPlayer(true)
+                      }
+                      PresetChip(stringResource(R.string.lock_preset_lunar), selected == LockClockStyle.SIDE_NOTE, Modifier.weight(1f)) {
+                          haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                          onSelect(LockClockStyle.SIDE_NOTE)
+                          onClockScale(1.0f)
+                          onClockPos(0f, 0.02f)
+                          onFullCover(false)
+                          onShowClock(true)
+                          onShowPlayer(true)
+                      }
+                  }
+                  Spacer(Modifier.height(10.dp))
+                  SheetSwitch(stringResource(R.string.lock_show_clock), showClock, onShowClock)"""), " " * 16)
+              lp = replace_once(
+                  lp,
+                  "                Spacer(Modifier.height(10.dp))\n                SheetSwitch(stringResource(R.string.lock_show_clock), showClock, onShowClock)",
+                  presets_ui,
+                  "LockPicker.kt presets row",
+              )
+              lp = lp.rstrip("\n") + "\n\n" + textwrap.dedent("""\
+                  @Composable
+                  private fun PresetChip(label: String, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+                      val shape = RoundedCornerShape(50)
+                      Box(
+                          modifier = modifier
+                              .clip(shape)
+                              .background(Color.White.copy(alpha = if (selected) 0.24f else 0.10f))
+                              .background(GlassSheen)
+                              .border(width = if (selected) 1.5.dp else 1.dp, color = if (selected) Color.White else Color.White.copy(alpha = 0.22f), shape = shape)
+                              .clickable(
+                                  interactionSource = remember { MutableInteractionSource() },
+                                  indication = null,
+                                  onClick = onClick,
+                              )
+                              .padding(horizontal = 10.dp, vertical = 7.dp),
+                          contentAlignment = Alignment.Center,
+                      ) {
+                          Text(
+                              text = label,
+                              color = Color.White.copy(alpha = if (selected) 1f else 0.82f),
+                              fontSize = 12.sp,
+                              fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                              maxLines = 1,
+                              overflow = TextOverflow.Ellipsis,
+                          )
+                      }
+                  }
+              """)
+              open(lp_path, "w", encoding="utf-8").write(lp)
+              print("lockscreen_pro: LockPicker.kt patched")
+
+          # ---------- app strings ----------
+          en = {
+              "lock_preset_title": "Presets",
+              "lock_preset_minimal": "Minimal",
+              "lock_preset_poster": "Poster",
+              "lock_preset_lunar": "Lunar",
+          }
+          vi = {
+              "lock_preset_title": "Mẫu nhanh",
+              "lock_preset_minimal": "Tối giản",
+              "lock_preset_poster": "Poster",
+              "lock_preset_lunar": "Lịch âm",
+          }
+          for path, table in (
+              ("app/src/main/res/values/strings.xml", en),
+              ("app/src/main/res/values-vi/strings.xml", vi),
+          ):
+              s = open(path, encoding="utf-8").read()
+              add = "".join(f'    <string name="{k}">{v}</string>\n' for k, v in table.items() if f'name="{k}"' not in s)
+              if add:
+                  s = replace_once(s, "</resources>", add + "</resources>", f"{path} presets")
+                  open(path, "w", encoding="utf-8").write(s)
+          LOCKSCREEN_PRO_EOF
+          python3 "$RUNNER_TEMP/lockscreen_pro_patch.py"
+          echo "- Lockscreen Pro: scrim đỉnh tự động theo nền sáng (PixelCopy), parallax 3D, snap giữa kèm rung, 3 preset (Tối giản / Poster / Lịch âm)." >> "$GITHUB_STEP_SUMMARY"
+
       - name: Check every feature made it in (thiếu là DỪNG ngay, không build ra APK thiếu tính năng)
         shell: bash
         env:
@@ -4259,6 +5361,9 @@ jobs:
           REPLAY_VI: ${{ inputs.replay_vi }}
           REPLAY_PICKER: ${{ inputs.replay_tone_picker }}
           REPLAY_PPT: ${{ inputs.replay_ppt_motion }}
+          SLIDER_FX: ${{ inputs.slider_fx }}
+          AUTOMIX_PRO: ${{ inputs.automix_pro }}
+          LOCKSCREEN_PRO: ${{ inputs.lockscreen_pro }}
         run: |
           set -uo pipefail
           MISSING=0
@@ -4314,6 +5419,23 @@ jobs:
             check "Replay năm: hiệu ứng PowerPoint" "$RY/ReplayYearPpt.kt" "PptDoodles"
             check "Replay năm: 7 kiểu chuyển thẻ" "$RY/ReplayYearStories.kt" "slide.ordinal % 7"
             check "Replay năm: chữ bay vào mỗi kiểu" "$RY/ReplayYearMotion.kt" "PptEffect.forWord"
+          fi
+          if [ "$SLIDER_FX" = "true" ]; then
+            check "Slider FX (ThinSlider)" "sharedUi/src/jvmSharedMain/kotlin/com/music/bitchord/ui/player/ThinSlider.kt" "precisionScale"
+            check "Slider FX (VolumeRow mute)" "sharedUi/src/jvmSharedMain/kotlin/com/music/bitchord/ui/player/PlayerControls.kt" "VolumeMute"
+          fi
+          if [ "$AUTOMIX_PRO" = "true" ]; then
+            check "Automix Pro (midDip C++)" "native/loopmix/loop_mix_renderer.cpp" "deck.midDip"
+            check "Automix Pro (Nghe thử mix)" "sharedUi/src/jvmSharedMain/kotlin/com/music/bitchord/ui/player/MixViewPopup.kt" "mix_edit_preview"
+            check "Automix Pro (nối onSeekFraction)" "sharedUi/src/jvmSharedMain/kotlin/com/music/bitchord/ui/player/NowPlayingScreen.kt" "onPreview ="
+          fi
+          if [ "$LOCKSCREEN_V2" = "true" ] && [ "$LOCKSCREEN_PRO" = "true" ]; then
+            check "Lockscreen Pro (parallax 3D)" "$L/LockScreenActivity.kt" "rememberLockParallax"
+            check "Lockscreen Pro (snap & presets)" "$L/LockPicker.kt" "PresetChip"
+            if [ -f "$L/LockGlassTint.kt" ]; then
+              check "Lockscreen Pro (topLuminance)" "$L/LockGlassTint.kt" "topLuminance"
+              check "Lockscreen Pro (scrim đỉnh)" "$L/LockScreenActivity.kt" "clockScrimBoost"
+            fi
           fi
           if [ "$MISSING" != 0 ]; then exit 1; fi
 
