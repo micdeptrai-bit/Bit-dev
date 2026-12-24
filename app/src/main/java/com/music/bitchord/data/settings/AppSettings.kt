@@ -621,13 +621,6 @@ object AppSettings {
      * Apple Music has no title logo. Blank URL means unconfigured and the
      * lookup is skipped entirely — there is no hosted default.
      */
-    val lockScreenPlayer = MutableStateFlow(false)
-    val lockScreenClockStyle = MutableStateFlow("CLASSIC")
-    val lockScreenShowClock = MutableStateFlow(true)
-    val lockScreenShowPlayer = MutableStateFlow(true)
-    val lockScreenTrackFx = MutableStateFlow("FLIP")
-    val lockScreenFullCover = MutableStateFlow(true)
-
     val signatureApiEnabled = MutableStateFlow(false)
     val signatureApiUrl = MutableStateFlow("")
 
@@ -1159,12 +1152,6 @@ object AppSettings {
         spotifyCanvasAutoHide.value = prefs.getBoolean(KEY_SPOTIFY_CANVAS_AUTO_HIDE, true)
         prioritizeSpotifyCanvas.value = prefs.getBoolean(KEY_PRIORITIZE_SPOTIFY_CANVAS, false)
         updateEffectiveSpotifyCanvasSettings()
-        lockScreenPlayer.value = prefs.getBoolean(KEY_LOCK_SCREEN_PLAYER, false)
-        lockScreenClockStyle.value = prefs.getString(KEY_LOCK_SCREEN_CLOCK_STYLE, "CLASSIC") ?: "CLASSIC"
-        lockScreenShowClock.value = prefs.getBoolean(KEY_LOCK_SCREEN_SHOW_CLOCK, true)
-        lockScreenShowPlayer.value = prefs.getBoolean(KEY_LOCK_SCREEN_SHOW_PLAYER, true)
-        lockScreenTrackFx.value = prefs.getString(KEY_LOCK_SCREEN_TRACK_FX, "FLIP") ?: "FLIP"
-        lockScreenFullCover.value = prefs.getBoolean(KEY_LOCK_SCREEN_FULL_COVER, true)
         signatureApiEnabled.value = prefs.getBoolean(KEY_SIGNATURE_API_ENABLED, false)
         signatureApiUrl.value = normalizeSignatureApiUrl(prefs.getString(KEY_SIGNATURE_API_URL, "").orEmpty())
         fullBleedArtwork.value = prefs.getBoolean(KEY_FULL_BLEED_ARTWORK, true)
@@ -1857,36 +1844,6 @@ object AppSettings {
         prioritizeSpotifyCanvas.value = value
         updateEffectiveSpotifyCanvasSettings()
         prefs.edit().putBoolean(KEY_PRIORITIZE_SPOTIFY_CANVAS, value).apply()
-    }
-
-    fun setLockScreenPlayer(value: Boolean) {
-        lockScreenPlayer.value = value
-        prefs.edit().putBoolean(KEY_LOCK_SCREEN_PLAYER, value).apply()
-    }
-
-    fun setLockScreenClockStyle(value: String) {
-        lockScreenClockStyle.value = value
-        prefs.edit().putString(KEY_LOCK_SCREEN_CLOCK_STYLE, value).apply()
-    }
-
-    fun setLockScreenShowClock(value: Boolean) {
-        lockScreenShowClock.value = value
-        prefs.edit().putBoolean(KEY_LOCK_SCREEN_SHOW_CLOCK, value).apply()
-    }
-
-    fun setLockScreenShowPlayer(value: Boolean) {
-        lockScreenShowPlayer.value = value
-        prefs.edit().putBoolean(KEY_LOCK_SCREEN_SHOW_PLAYER, value).apply()
-    }
-
-    fun setLockScreenTrackFx(value: String) {
-        lockScreenTrackFx.value = value
-        prefs.edit().putString(KEY_LOCK_SCREEN_TRACK_FX, value).apply()
-    }
-
-    fun setLockScreenFullCover(value: Boolean) {
-        lockScreenFullCover.value = value
-        prefs.edit().putBoolean(KEY_LOCK_SCREEN_FULL_COVER, value).apply()
     }
 
     fun setSignatureApiEnabled(value: Boolean) {
@@ -2598,12 +2555,6 @@ object AppSettings {
     private const val KEY_DISCORD_BUTTON_2_TEXT = "discord_button_2_text"
     private const val KEY_DISCORD_BUTTON_2_VISIBLE = "discord_button_2_visible"
     private const val KEY_DISCORD_INFO_DISMISSED = "discord_info_dismissed"
-    private const val KEY_LOCK_SCREEN_PLAYER = "lock_screen_player"
-    private const val KEY_LOCK_SCREEN_CLOCK_STYLE = "lock_screen_clock_style"
-    private const val KEY_LOCK_SCREEN_SHOW_CLOCK = "lock_screen_show_clock"
-    private const val KEY_LOCK_SCREEN_SHOW_PLAYER = "lock_screen_show_player"
-    private const val KEY_LOCK_SCREEN_TRACK_FX = "lock_screen_track_fx"
-    private const val KEY_LOCK_SCREEN_FULL_COVER = "lock_screen_full_cover"
     private const val KEY_LAST_VERSION_CODE = "last_version_code"
 }
 

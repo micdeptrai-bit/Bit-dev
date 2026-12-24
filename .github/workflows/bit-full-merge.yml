@@ -5440,6 +5440,10 @@ jobs:
           fi
           if [ "$MISSING" != 0 ]; then exit 1; fi
 
+      - name: Add the 15 older lock screen clock faces
+        if: ${{ inputs.lockscreen_v2 }}
+        run: python3 extras/lockclock/apply.py
+
       - name: Pick a build number newer than every existing release
         shell: bash
         env:

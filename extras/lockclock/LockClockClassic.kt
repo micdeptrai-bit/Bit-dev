@@ -61,55 +61,6 @@ import java.util.TimeZone
 import kotlin.math.cos
 import kotlin.math.sin
 
-enum class LockClockStyle(@StringRes val labelRes: Int, val previewScale: Float) {
-    CLASSIC(R.string.lock_clock_classic, 0.30f),
-    THIN(R.string.lock_clock_thin, 0.26f),
-    STACKED(R.string.lock_clock_stacked, 0.24f),
-    SERIF(R.string.lock_clock_serif, 0.30f),
-    DIGITAL(R.string.lock_clock_digital, 0.25f),
-    CONDENSED(R.string.lock_clock_condensed, 0.26f),
-    OUTLINE(R.string.lock_clock_outline, 0.28f),
-    GRADIENT(R.string.lock_clock_gradient, 0.30f),
-    DUAL(R.string.lock_clock_dual, 0.28f),
-    EDITORIAL(R.string.lock_clock_editorial, 0.30f),
-    SCRIPT(R.string.lock_clock_script, 0.28f),
-    RING(R.string.lock_clock_ring, 0.30f),
-    ANALOG(R.string.lock_clock_analog, 0.28f),
-    COMPACT(R.string.lock_clock_compact, 0.80f),
-    GLASS(R.string.lock_clock_glass, 0.27f),
-    GHOST(R.string.lock_clock_ghost, 0.25f),
-    WIRE(R.string.lock_clock_wire, 0.26f),
-    FROSTED(R.string.lock_clock_frosted, 0.40f),
-    NEON(R.string.lock_clock_neon, 0.28f),
-    CARDS(R.string.lock_clock_cards, 0.32f),
-    MINIMAL(R.string.lock_clock_minimal, 0.62f),
-    ;
-
-    val usesSeconds: Boolean
-        get() = this == DIGITAL || this == RING || this == ANALOG
-
-    fun next(): LockClockStyle = LockClockStyle.entries[(ordinal + 1) % LockClockStyle.entries.size]
-
-    companion object {
-        fun from(name: String?): LockClockStyle = LockClockStyle.entries.firstOrNull { it.name == name } ?: CLASSIC
-    }
-}
-
-@Composable
-internal fun rememberClockTime(withSeconds: Boolean): LocalDateTime {
-    var now by remember { mutableStateOf(LocalDateTime.now().truncated(withSeconds)) }
-    LaunchedEffect(withSeconds) {
-        while (true) {
-            now = LocalDateTime.now().truncated(withSeconds)
-            delay(if (withSeconds) 200L else 1_000L)
-        }
-    }
-    return now
-}
-
-private fun LocalDateTime.truncated(withSeconds: Boolean): LocalDateTime =
-    if (withSeconds) withNano(0) else withSecond(0).withNano(0)
-
 private val SfDisplayFamily = FontFamily(
     Font(R.font.sf_pro_display_regular, FontWeight.Normal),
     Font(R.font.sf_pro_display_medium, FontWeight.Medium),
@@ -187,7 +138,7 @@ private fun DateLine(
 }
 
 @Composable
-internal fun LockClock(
+internal fun ClassicClock(
     style: LockClockStyle,
     time: LocalDateTime,
     is24h: Boolean,
@@ -485,6 +436,7 @@ internal fun LockClock(
                 ClockText(hm, face(26f, scale, weight = FontWeight.Bold, shadow = false))
             }
         }
+        else -> Unit
     }
 }
 
