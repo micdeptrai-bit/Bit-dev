@@ -221,10 +221,10 @@ private fun LockScreenPlayer(onUnlock: () -> Unit, onClose: () -> Unit) {
     val canvasEnabled by AppSettings.animatedCanvas.collectAsStateWithLifecycle()
     val overCellular by AppSettings.canvasOverCellular.collectAsStateWithLifecycle()
     val metered by AppSettings.meteredConnection.collectAsStateWithLifecycle()
-    val spotifyOn by AppSettings.spotifyCanvasEnabled.collectAsStateWithLifecycle()
+    val disableSpotify by AppSettings.disableSpotifyCanvas.collectAsStateWithLifecycle()
     val canvasAllowed = canvasEnabled && (metered != true || overCellular)
     var canvas by remember(song?.title, song?.artist) { mutableStateOf<CanvasArtwork?>(null) }
-    LaunchedEffect(song?.videoId, song?.albumName, canvasAllowed, spotifyOn) {
+    LaunchedEffect(song?.videoId, song?.albumName, canvasAllowed, disableSpotify) {
         val s = song
         canvas = if (s == null || !canvasAllowed) {
             null
