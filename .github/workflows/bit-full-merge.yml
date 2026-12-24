@@ -5453,6 +5453,9 @@ jobs:
       - name: Lock screen lyrics
         run: python3 extras/locklyrics/apply.py
 
+      - name: Lock screen fixes (fade, card, glass clock)
+        run: python3 extras/lockfix/apply.py
+
       - name: Pick a build number newer than every existing release
         shell: bash
         env:
