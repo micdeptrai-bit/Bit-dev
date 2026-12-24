@@ -171,6 +171,19 @@ jobs:
           echo "Source: $(git rev-parse --short HEAD) (source_ref). Workflow: $(git rev-parse --short "$GITHUB_SHA")." | tee -a "$GITHUB_STEP_SUMMARY"
 
 
+      - name: Drop the lock screen already committed in the source (the merge adds its own)
+        shell: bash
+        run: |
+          set -euo pipefail
+          F=app/src/main/java/com/music/bitchord/lockscreen/LockScreenActivity.kt
+          if [ ! -f "$F" ]; then echo "Source không có sẵn màn khoá, bỏ qua."; exit 0; fi
+          C="$(git log --diff-filter=A --format=%H -n 1 -- "$F")"
+          echo "Source đã có màn khoá từ commit ${C:0:7}: gỡ tạm cho lần build này (không push)."
+          if ! git -c user.name=ci -c user.email=ci@localhost revert --no-commit "$C"; then
+            echo "::error::Không gỡ tự động được commit ${C:0:7} vì các file đó đã bị sửa tiếp. Gửi log để chỉnh."
+            exit 1
+          fi
+
       - uses: actions/setup-java@v4
         with:
           java-version: '17'
