@@ -5444,6 +5444,15 @@ jobs:
         if: ${{ inputs.lockscreen_v2 }}
         run: python3 extras/lockclock/apply.py
 
+      - name: Lock screen torch and app buttons
+        run: python3 extras/lockdock/apply.py
+
+      - name: Lock screen uses the app's Liquid Glass
+        run: python3 extras/lockglass/apply.py
+
+      - name: Lock screen lyrics
+        run: python3 extras/locklyrics/apply.py
+
       - name: Pick a build number newer than every existing release
         shell: bash
         env:
