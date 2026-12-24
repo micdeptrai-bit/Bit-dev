@@ -260,6 +260,7 @@ fun SettingsScreen(
     val lyricsBlur by AppSettings.lyricsBlur.collectAsStateWithLifecycle()
     val animatedCanvas by AppSettings.animatedCanvas.collectAsStateWithLifecycle()
     val canvasOverCellular by AppSettings.canvasOverCellular.collectAsStateWithLifecycle()
+    val lockScreenPlayer by AppSettings.lockScreenPlayer.collectAsStateWithLifecycle()
     val signatureApiEnabled by AppSettings.signatureApiEnabled.collectAsStateWithLifecycle()
     val signatureApiUrl by AppSettings.signatureApiUrl.collectAsStateWithLifecycle()
     val fullBleedArtwork by AppSettings.fullBleedArtwork.collectAsStateWithLifecycle()
@@ -1346,20 +1347,32 @@ fun SettingsScreen(
                         Chevron()
                     }
                 }
-            }
-            val artistSignaturesTitle = stringResource(R.string.artist_signatures)
-            row(artistSignaturesTitle, "signature", "artist", "logo") {
+                     }
+            val lockScreenPlayerTitle = stringResource(R.string.lock_screen_player)
+            row(lockScreenPlayerTitle, "lock", "screen", "canvas", "wake", "glass") {
                 SettingsRow(
-                    icon = SfIcons.Draw,
-                    title = artistSignaturesTitle,
-                    subtitle = stringResource(R.string.artist_signatures_subtitle),
+                    icon = SfIcons.Lock,
+                    title = lockScreenPlayerTitle,
+                    subtitle = stringResource(R.string.lock_screen_player_subtitle),
+                    badge = "BETA",
                     trailing = {
                         IosSwitch(
-                            checked = signatureApiEnabled,
-                            onCheckedChange = AppSettings::setSignatureApiEnabled,
+                            checked = lockScreenPlayer,
+                            onCheckedChange = { enabled ->
+                                AppSettings.setLockScreenPlayer(enabled)
+                                if (enabled) {
+                                    com.music.bitchord.lockscreen.LockScreenLauncher.requestOverlayPermission(context)
+                                }
+                            },
                         )
                     },
-                    onClick = { AppSettings.setSignatureApiEnabled(!signatureApiEnabled) },
+                    onClick = {
+                        val enabled = !lockScreenPlayer
+                        AppSettings.setLockScreenPlayer(enabled)
+                        if (enabled) {
+                            com.music.bitchord.lockscreen.LockScreenLauncher.requestOverlayPermission(context)
+                        }
+                    },
                 )
             }
             if (signatureApiEnabled) {
