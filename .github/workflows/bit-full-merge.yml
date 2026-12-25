@@ -5459,6 +5459,9 @@ jobs:
       - name: Lock screen v3 (dock, lyrics, clock)
         run: python3 extras/lockv3/apply.py
 
+      - name: Lock screen v4 (focus, veil, clock glass, subtitles)
+        run: python3 extras/lockv4/apply.py
+
       - name: Pick a build number newer than every existing release
         shell: bash
         env:
