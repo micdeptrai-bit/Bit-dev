@@ -25,6 +25,9 @@ import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
@@ -122,6 +125,25 @@ private fun glyphMaps(shot: Bitmap, blurPx: Float): GlyphMaps {
  */
 @Composable
 internal fun LockGlassClock(backdrop: LayerBackdrop, key: Any, clock: @Composable () -> Unit) {
+    val userScale by com.music.bitchord.data.settings.AppSettings.lockScreenClockScale.collectAsStateWithLifecycle()
+    Box(
+        Modifier.layout { measurable, constraints ->
+            val p = measurable.measure(constraints.copy(minWidth = 0, maxWidth = Constraints.Infinity))
+            val room = constraints.maxWidth.toFloat()
+            val fit = (room * 0.94f / (p.width * userScale.coerceAtLeast(1f))).coerceAtMost(1f)
+            layout(constraints.maxWidth, (p.height * fit).toInt()) {
+                p.placeWithLayer((constraints.maxWidth - p.width) / 2, 0) {
+                    scaleX = fit
+                    scaleY = fit
+                    transformOrigin = TransformOrigin(0.5f, 0f)
+                }
+            }
+        },
+    ) { LockGlassClockFace(backdrop, key, clock) }
+}
+
+@Composable
+private fun LockGlassClockFace(backdrop: LayerBackdrop, key: Any, clock: @Composable () -> Unit) {
     val context = LocalContext.current
     remember { LockGlassLevel.load(context); LockOptions.load(context) }
     val reduce by com.music.bitchord.data.settings.AppSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
@@ -135,13 +157,14 @@ internal fun LockGlassClock(backdrop: LayerBackdrop, key: Any, clock: @Composabl
     }
     val level = LockGlassLevel.value
     val layer = rememberGraphicsLayer()
-    var maps by remember { mutableStateOf<GlyphMaps?>(null) }
+    // A new minute drops the old mask at once, so old digits never linger.
+    var maps by remember(key) { mutableStateOf<GlyphMaps?>(null) }
     var size by remember { mutableStateOf(IntSize.Zero) }
     val blurPx = with(LocalDensity.current) { 7.dp.toPx() }
     LaunchedEffect(key, size) {
         if (size.width == 0 || size.height == 0) return@LaunchedEffect
         // Chụp khi mặt đồng hồ đã vẽ, rồi chụp lại sau hiệu ứng đổi số.
-        for (wait in longArrayOf(48L, 420L)) {
+        for (wait in longArrayOf(450L, 700L, 1400L)) {
             delay(wait)
             maps = runCatching {
                 val shot = layer.toImageBitmap().asAndroidBitmap()

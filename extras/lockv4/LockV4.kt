@@ -47,16 +47,18 @@ private fun ease(t: Float): Float {
 
 /** Lớp phủ màu ảnh bìa, chuyển mượt nhiều bước nên không thấy vạch. */
 internal fun lockVeil(tint: Color, top: Float, bottom: Float): Brush {
-    val low = lerp(tint, Color.Black, 0.35f)
+    val low = lerp(tint, Color.Black, 0.60f)
     val stops = ArrayList<Pair<Float, Color>>()
     for (i in 0..8) {
         val t = i / 8f
-        stops += t * 0.22f to tint.copy(alpha = 0.60f * top * (1f - ease(t)))
+        stops += t * 0.20f to tint.copy(alpha = 0.82f * top * (1f - ease(t)))
     }
-    for (i in 0..12) {
-        val t = i / 12f
-        stops += 0.54f + t * 0.46f to lerp(tint, low, t).copy(alpha = 0.92f * bottom * ease(t * 1.35f))
+    for (i in 0..10) {
+        val t = i / 10f
+        stops += 0.46f + t * 0.20f to tint.copy(alpha = 0.97f * bottom * ease(t))
     }
+    stops += 0.80f to lerp(tint, low, 0.5f).copy(alpha = 0.98f * bottom)
+    stops += 1f to low.copy(alpha = bottom)
     return Brush.verticalGradient(*stops.toTypedArray())
 }
 

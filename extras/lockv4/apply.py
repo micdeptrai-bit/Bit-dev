@@ -61,7 +61,7 @@ a = sub(a, card, """            if (lyricsOn && !lyricsFull && !bare && song != 
 """ + card)
 
 # 2) Đồng hồ kính
-a = sub(a, "LockGlassClock(lockBackdrop) {", "LockGlassClock(lockBackdrop, listOf(clockStyle, time, is24h)) {")
+a = sub(a, "LockGlassClock(lockBackdrop) {", "LockGlassClock(lockBackdrop, listOf(clockStyle, time.hour, time.minute, time.toLocalDate(), is24h)) {")
 
 # 3) Mờ đều, cùng màu ảnh bìa
 i = a.find("                val tint = androidx.compose.ui.graphics.lerp(LockGlassTint.color")
@@ -112,7 +112,8 @@ a = sub(a, """                        modifier = Modifier.fillMaxSize(),
                     )
                 }}
             }}""")
-a = sub(a, "private const val CoverFeatherTop = 0.20f", "private const val CoverFeatherTop = 0.16f")
+a = sub(a, "private const val CoverFeatherTop = 0.20f", "private const val CoverFeatherTop = 0.18f")
+a = sub(a, "private const val CoverFeatherBottom = 0.20f", "private const val CoverFeatherBottom = 0.30f")
 a = sub(a, "\nprivate const val CoverVerticalBias = -0.15f\n", "\n")
 i = a.find("/**\n * Where the cover sits up and down")
 j = a.find("*/\n", i)
@@ -120,6 +121,8 @@ if i >= 0 and j >= 0:
     a = a[:i] + a[j + 3:]
 if "CoverVerticalBias" in a:
     die("con sot CoverVerticalBias")
+# Bớt hạt nhiễu để ảnh và lớp mờ mịn như mẫu
+a = sub(a, "drawRect(grain, alpha = 0.55f)", "drawRect(grain, alpha = 0.10f)")
 write("LockScreenActivity.kt", a)
 
 v = read("LockV3.kt")

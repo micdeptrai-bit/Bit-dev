@@ -129,7 +129,7 @@ internal fun LockSubtitle(
     val style = LockSub.style
     val big = style == "big"
     Box(
-        Modifier.fillMaxWidth().padding(horizontal = 28.dp).padding(bottom = 6.dp).height(if (big) 64.dp else 40.dp),
+        Modifier.fillMaxWidth().padding(horizontal = 28.dp).padding(bottom = 6.dp).height(if (big) 76.dp else 56.dp),
         contentAlignment = if (style == "glass") Alignment.Center else Alignment.CenterStart,
     ) {
         if (lines.isNullOrEmpty()) {
@@ -143,8 +143,11 @@ internal fun LockSubtitle(
             AnimatedContent(
                 targetState = current,
                 transitionSpec = {
-                    (slideInVertically(tween(340)) { it / 3 } + fadeIn(tween(340))) togetherWith
-                        (slideOutVertically(tween(340)) { -it / 3 } + fadeOut(tween(200)))
+                    (slideInVertically(tween(520, easing = androidx.compose.animation.core.FastOutSlowInEasing)) { it / 2 } +
+                        fadeIn(tween(420, delayMillis = 60)) +
+                        androidx.compose.animation.scaleIn(tween(520), initialScale = 0.94f)) togetherWith
+                        (slideOutVertically(tween(420, easing = androidx.compose.animation.core.FastOutSlowInEasing)) { -it / 2 } +
+                            fadeOut(tween(220))) using androidx.compose.animation.SizeTransform(clip = false)
                 },
                 label = "lockSubtitle",
             ) { index ->
@@ -156,9 +159,19 @@ internal fun LockSubtitle(
                 }
                 val end = lines.getOrNull(index + 1)?.timeMs ?: ((line?.timeMs ?: 0L) + 4000L)
                 val sung = if (line == null || line.isGap) text.length else sungChars(line, now, end)
+                val smooth by androidx.compose.animation.core.animateFloatAsState(
+                    targetValue = sung.toFloat(),
+                    animationSpec = tween(140, easing = androidx.compose.animation.core.LinearEasing),
+                    label = "lockSweep",
+                )
                 val words = buildAnnotatedString {
-                    withStyle(SpanStyle(color = Color.White)) { append(text.take(sung)) }
-                    withStyle(SpanStyle(color = Color.White.copy(alpha = 0.45f))) { append(text.drop(sung)) }
+                    append(text)
+                    // A soft edge a few letters wide, so the fill glides instead of stepping.
+                    text.indices.forEach { i ->
+                        val lit = ((smooth - i + 2f) / 3f).coerceIn(0f, 1f)
+                        val shown = if (smooth >= text.length) 1f else lit
+                        addStyle(SpanStyle(color = Color.White.copy(alpha = 0.45f + 0.55f * shown)), i, i + 1)
+                    }
                 }
                 val content: @Composable () -> Unit = {
                     Row(Modifier.clickable(onClick = onOpenFull), verticalAlignment = Alignment.CenterVertically) {
@@ -180,9 +193,9 @@ internal fun LockSubtitle(
                 if (style == "glass") {
                     GlassSurface(
                         glass = glass,
-                        shape = RoundedCornerShape(50),
+                        shape = RoundedCornerShape(22.dp),
                         showCover = false,
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 1.dp),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                     ) { content() }
                 } else {
                     content()
