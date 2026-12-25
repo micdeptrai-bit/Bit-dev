@@ -19,3 +19,21 @@ for f in res.glob("values-*/*.xml"):
         removed += len(entry.findall(old)) - len(entry.findall(new))
         f.write_text(new, encoding="utf8")
 print(f"Bỏ {removed} bản dịch thừa.")
+
+# Canvas dọc ở màn khoá: phủ kín màn hình, không nhấc lên, không mờ đậm phần dưới; chỉ mờ nhẹ.
+lock = pathlib.Path("app/src/main/java/com/music/bitchord/lockscreen/LockScreenActivity.kt")
+code = lock.read_text(encoding="utf8")
+def swap(old, new):
+    global code
+    if code.count(old) != 1:
+        sys.exit(f"::error::canvas full: cần đúng 1 chỗ {old.strip()[:60]!r}, thấy {code.count(old)}")
+    code = code.replace(old, new)
+swap("drawRect(lockVeil(tint, topBlur, bottomBlur))",
+     """if (canvasClip != null && !canvasBoxed) drawRect(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.12f))
+                else drawRect(lockVeil(tint, topBlur, bottomBlur))""")
+swap("modifier = Modifier.fillMaxSize().graphicsLayer { translationY = -size.height * 0.08f },\n                    )",
+     "modifier = Modifier.fillMaxSize().blur(3.dp),\n                    )")
+swap("if (tallCover || (canvasClip != null && !canvasBoxed)) {",
+     "if (tallCover && (canvasClip == null || canvasBoxed)) {")
+lock.write_text(code, encoding="utf8")
+print("canvas full: ok")
