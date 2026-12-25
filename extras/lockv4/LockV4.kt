@@ -19,6 +19,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -45,20 +46,32 @@ private fun ease(t: Float): Float {
     return x * x * (3f - 2f * x)
 }
 
+private fun lockShade(color: Color, maxValue: Float): Color {
+    val hsv = FloatArray(3)
+    android.graphics.Color.colorToHSV(color.toArgb(), hsv)
+    // Bìa nhạt được tăng nhẹ độ đậm màu; bìa đen trắng vẫn giữ xám.
+    if (hsv[1] > 0.04f) hsv[1] = (hsv[1] * 1.6f).coerceAtMost(0.75f)
+    hsv[2] = hsv[2].coerceAtMost(maxValue)
+    return Color(android.graphics.Color.HSVToColor(hsv))
+}
+
 /** Lớp phủ màu ảnh bìa, chuyển mượt nhiều bước nên không thấy vạch. */
 internal fun lockVeil(tint: Color, top: Float, bottom: Float): Brush {
-    val low = lerp(tint, Color.Black, 0.60f)
+    // Giữ đúng tông màu của ảnh bìa, chỉ giới hạn độ sáng để chữ trắng còn đọc được.
+    val head = lockShade(tint, 0.68f)
+    val body = lockShade(tint, 0.46f)
+    val foot = lockShade(tint, 0.30f)
     val stops = ArrayList<Pair<Float, Color>>()
     for (i in 0..8) {
         val t = i / 8f
-        stops += t * 0.20f to tint.copy(alpha = 0.82f * top * (1f - ease(t)))
+        stops += t * 0.16f to head.copy(alpha = 0.50f * top * (1f - ease(t)))
     }
     for (i in 0..10) {
         val t = i / 10f
-        stops += 0.46f + t * 0.20f to tint.copy(alpha = 0.97f * bottom * ease(t))
+        stops += 0.48f + t * 0.20f to body.copy(alpha = 0.94f * bottom * ease(t))
     }
-    stops += 0.80f to lerp(tint, low, 0.5f).copy(alpha = 0.98f * bottom)
-    stops += 1f to low.copy(alpha = bottom)
+    stops += 0.82f to lerp(body, foot, 0.5f).copy(alpha = 0.95f * bottom)
+    stops += 1f to foot.copy(alpha = 0.97f * bottom)
     return Brush.verticalGradient(*stops.toTypedArray())
 }
 

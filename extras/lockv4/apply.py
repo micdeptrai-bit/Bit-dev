@@ -68,13 +68,13 @@ i = a.find("                val tint = androidx.compose.ui.graphics.lerp(LockGla
 j = a.find("            }.graphicsLayer {", i)
 if i < 0 or j < 0:
     die("khong thay lop phu mau")
-a = a[:i] + """                val tint = androidx.compose.ui.graphics.lerp(LockGlassTint.color.copy(alpha = 1f), Color.Black, 0.55f)
+a = a[:i] + """                val tint = LockGlassTint.color.copy(alpha = 1f)
                 drawRect(lockVeil(tint, topBlur, bottomBlur))
 """ + a[j:]
 a = sub(a, ".size(360, 360)", ".size(96, 96)", 3)
 a = sub(a, ".blur(36.dp)", ".blur(72.dp)", 3)
-a = sub(a, "0.52f * topBoost", "0.34f * topBoost")
-a = sub(a, "0.24f * topBoost", "0.16f * topBoost")
+a = sub(a, "0.52f * topBoost", "0.14f * topBoost")
+a = sub(a, "0.24f * topBoost", "0.06f * topBoost")
 
 # 4) Tâm ảnh và bìa động
 a = sub(a, "Box(Modifier.fillMaxSize(), contentAlignment = androidx.compose.ui.BiasAlignment(0f, CoverVerticalBias)) {",
