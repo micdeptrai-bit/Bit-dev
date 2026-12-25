@@ -5462,6 +5462,9 @@ jobs:
       - name: Lock screen v4 (focus, veil, clock glass, subtitles)
         run: python3 extras/lockv4/apply.py
 
+      - name: BitChord 1.12 (Automix kiểu PC có công tắc riêng)
+        run: python3 extras/v112/apply.py
+
       - name: Pick a build number newer than every existing release
         shell: bash
         env:
