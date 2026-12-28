@@ -18,35 +18,11 @@ def edit(path, pattern, repl, what, count=1):
 if (APP / "lockscreen/XmasLock.kt").exists():
     sys.exit(0)
 
-# 1) ThinSlider
-found = list(pathlib.Path("sharedUi/src").rglob("ThinSlider.kt"))
-if len(found) != 1:
-    die("khong tim thay ThinSlider.kt")
-s = found[0].read_text(encoding="utf-8")
-start = s.find("fun ThinSlider(")
-if start < 0:
-    die("khong co fun ThinSlider")
-i, depth = s.index("(", start), 0
-while True:
-    depth += {"(": 1, ")": -1}.get(s[i], 0)
-    if depth == 0:
-        break
-    i += 1
-sig, head, body = s[start:i], s[:i], s[i:]
-for name in ("value:", "idleHeight:", "activeHeight:", "modifier:"):
-    if name not in sig:
-        die("ThinSlider thieu tham so " + name)
-body, n = re.subn(r"(?<![.\w])modifier\b(?!\s*[=:])", "modifier.xmasSlider(value, idleHeight, activeHeight)", body, count=1)
-if n != 1:
-    die("khong thay modifier trong ThinSlider")
-found[0].write_text(head + body, encoding="utf-8")
-shutil.copy(HERE / "XmasSlider.kt", found[0].parent / "XmasSlider.kt")
-
 # 2) Man khoa
 shutil.copy(HERE / "XmasLock.kt", APP / "lockscreen/XmasLock.kt")
 edit(APP / "lockscreen/LockScreenActivity.kt", r"^(class LockScreenActivity\b[^\n]*\{\n)",
      r"\1    override fun onPostCreate(savedInstanceState: android.os.Bundle?) {\n"
-     r"        super.onPostCreate(savedInstanceState)\n        attachXmasOverlay(this)\n    }\n\n", "overlay")
+     r"        super.onPostCreate(savedInstanceState)\n        XmasPrefs.load(this)\n    }\n\n", "overlay")
 edit(APP / "lockscreen/LockPicker.kt", r"^([ \t]*)(SheetSwitch\(stringResource\(R\.string\.lock_show_clock\))",
      r"\1XmasLockSettings()\n\1\2", "bang tuy chinh man khoa")
 

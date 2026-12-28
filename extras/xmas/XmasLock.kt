@@ -31,7 +31,6 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.music.bitchord.ui.player.XmasSliderState
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -53,12 +52,7 @@ object XmasPrefs {
         private set
 
     val items = listOf(
-        "slider" to "Thanh tua và âm lượng Giáng Sinh",
         "pin" to "Ghim đồng hồ (vị trí và kiểu)",
-        "snow" to "Màn khoá: tuyết rơi",
-        "lights" to "Màn khoá: dây đèn nháy",
-        "stars" to "Màn khoá: sao lấp lánh và sao băng",
-        "santa" to "Màn khoá: ông già Noel và quà rơi",
     )
 
     private fun prefs(c: Context) = c.getSharedPreferences("xmas", Context.MODE_PRIVATE)
@@ -71,7 +65,6 @@ object XmasPrefs {
         lights = p.getBoolean("lights", true)
         stars = p.getBoolean("stars", false)
         santa = p.getBoolean("santa", true)
-        XmasSliderState.on = slider
     }
 
     fun get(key: String) = when (key) {
