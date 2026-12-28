@@ -5465,6 +5465,9 @@ jobs:
       - name: BitChord 1.12 (Automix kiểu PC có công tắc riêng)
         run: python3 extras/v112/apply.py
 
+      - name: Giáng Sinh (thanh trượt, hiệu ứng màn khoá, ghim đồng hồ)
+        run: python3 extras/xmas/apply.py
+
       - name: Pick a build number newer than every existing release
         shell: bash
         env:
