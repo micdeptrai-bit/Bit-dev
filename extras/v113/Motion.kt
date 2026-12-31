@@ -5,11 +5,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.withFrameMillis
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.IndicationNodeFactory
@@ -31,6 +27,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -44,6 +41,9 @@ import androidx.compose.ui.node.DelegatableNode
 import androidx.compose.ui.node.DrawModifierNode
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 
 /** Hiệu ứng kiểu Motion / React Bits. Tắt mặc định ở nơi không được cấp (trình phát). */
 val LocalMotion = compositionLocalOf { false }
@@ -142,7 +142,7 @@ fun Modifier.motionShine(): Modifier = composed {
                 val at = -0.4f * size.width + p * 1.8f * size.width
                 drawRect(
                     Brush.linearGradient(
-                        listOf(Color.Transparent, Color(0xFF9AD8FF), Color(0xFFFFB3E6), Color.Transparent),
+                        listOf(Color.Transparent, Color(0xFFA8E6FF), Color(0xFFD6B4FF), Color(0xFFFFB8EC), Color.Transparent),
                         start = Offset(at - size.width * 0.3f, 0f),
                         end = Offset(at + size.width * 0.3f, size.height),
                     ),
@@ -152,30 +152,79 @@ fun Modifier.motionShine(): Modifier = composed {
         }
 }
 
-/** Một bảng màu và một nhịp cực quang cho toàn app. */
-val AuroraColors = listOf(Color(0xFF2EE6A8), Color(0xFF00B8D4), Color(0xFF5B8CFF), Color(0xFFB45BFF), Color(0xFF2EE6A8))
+/** Bảng màu cực quang cao cấp: ngọc lục bảo -> xanh băng -> chàm -> tím lụa -> hồng ngọc. */
+val AuroraColors = listOf(
+    Color(0xFF2EE6B8),
+    Color(0xFF00D2FF),
+    Color(0xFF6688FF),
+    Color(0xFFB46BFF),
+    Color(0xFFF07DFF),
+    Color(0xFF2EE6B8),
+)
 
-/** 0..1, tính theo giờ khung hình nên mọi nơi luôn cùng pha. */
+/** Bảng màu dịu hơn cho nền kính và lớp phủ ánh sáng ambient. */
+val AuroraSoftColors = listOf(
+    Color(0xFF1ECFA3),
+    Color(0xFF29B6F6),
+    Color(0xFF5C7CFA),
+    Color(0xFF9C5BFF),
+    Color(0xFFD86BFF),
+)
+
+/** 0..1, tính theo giờ khung hình nên mọi nơi luôn cùng pha và nối vòng mượt mà. */
 @Composable
 fun rememberAuroraPhase(): State<Float> = produceState(0f) {
-    while (true) withFrameMillis { value = (it % 14_000L) / 14_000f }
+    while (true) withFrameMillis { value = (it % 16_000L) / 16_000f }
 }
 
-/** Nền cực quang: ba quầng màu trôi chậm, phủ rất nhẹ lên trang. */
+/** Nền cực quang đa lớp: dải rèm ánh sáng mềm và 4 quầng màu trôi theo quỹ đạo elip. */
 fun Modifier.motionAurora(enabled: Boolean): Modifier = composed {
     if (!enabled) return@composed Modifier
     val phase = rememberAuroraPhase()
     Modifier.drawWithContent {
         drawContent()
-        // đi rồi về, không giật ở cuối chu kỳ
-        val t = 1f - kotlin.math.abs(phase.value * 2f - 1f)
-        val radius = size.width * 0.9f
-        listOf(
-            AuroraColors[2] to Offset(size.width * t, size.height * 0.10f),
-            AuroraColors[3] to Offset(size.width * (1f - t), size.height * 0.30f),
-            AuroraColors[0] to Offset(size.width * 0.5f, size.height * (0.55f + 0.2f * t)),
-        ).forEach { (color, center) ->
-            drawCircle(Brush.radialGradient(listOf(color.copy(alpha = 0.10f), Color.Transparent), center, radius), radius, center)
+        val theta = phase.value * 2f * PI.toFloat()
+        val w = size.width
+        val h = size.height
+
+        // Lớp rèm cực quang nhẹ ở vùng trên tạo chiều sâu như ánh sáng Bắc cực thật.
+        drawRect(
+            brush = Brush.verticalGradient(
+                colorStops = arrayOf(
+                    0f to AuroraSoftColors[0].copy(alpha = 0.085f),
+                    0.22f to AuroraSoftColors[1].copy(alpha = 0.055f),
+                    0.50f to AuroraSoftColors[3].copy(alpha = 0.025f),
+                    0.82f to Color.Transparent,
+                ),
+                startY = 0f,
+                endY = h * 0.72f,
+            ),
+            topLeft = Offset.Zero,
+            size = Size(w, h * 0.72f),
+        )
+
+        // 4 quầng màu trôi theo quỹ đạo hình sin/cos lệch pha để không bao giờ khựng đầu chu kỳ.
+        val orbs = listOf(
+            Triple(AuroraSoftColors[2], Offset(w * (0.28f + 0.34f * sin(theta)), h * (0.12f + 0.06f * cos(theta))), w * 0.85f to 0.13f),
+            Triple(AuroraSoftColors[3], Offset(w * (0.76f - 0.32f * cos(theta * 0.99f)), h * (0.26f + 0.08f * sin(theta))), w * 0.92f to 0.11f),
+            Triple(AuroraSoftColors[0], Offset(w * (0.50f + 0.30f * cos(theta + 1.8f)), h * (0.48f + 0.12f * sin(theta + 0.6f))), w * 0.78f to 0.10f),
+            Triple(AuroraSoftColors[4], Offset(w * (0.22f + 0.42f * sin(theta + 3.1f)), h * (0.68f + 0.07f * cos(theta + 1.2f))), w * 0.72f to 0.07f),
+        )
+        for ((color, center, spec) in orbs) {
+            val (radius, alpha) = spec
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colorStops = arrayOf(
+                        0f to color.copy(alpha = alpha),
+                        0.45f to color.copy(alpha = alpha * 0.42f),
+                        1f to Color.Transparent,
+                    ),
+                    center = center,
+                    radius = radius,
+                ),
+                radius = radius,
+                center = center,
+            )
         }
     }
 }

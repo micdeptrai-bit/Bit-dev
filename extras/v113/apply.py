@@ -24,9 +24,9 @@ shutil.copy(HERE / "AgentDialog.kt", APP / "agent" / "AgentDialog.kt")
 
 st = APP / "data/settings/AppSettings.kt"
 edit(st, "    val pcAutomix = MutableStateFlow(false)\n",
-     "    val pcAutomix = MutableStateFlow(false)\n    val motionEnabled = MutableStateFlow(true)\n    val motionAurora = MutableStateFlow(false)\n")
+     "    val pcAutomix = MutableStateFlow(false)\n    val motionEnabled = MutableStateFlow(true)\n    val motionAurora = MutableStateFlow(false)\n    val lockSeekFx = MutableStateFlow(\"BOTH\")\n")
 edit(st, '        pcAutomix.value = prefs.getBoolean("pc_automix_enabled", false)\n',
-     '        pcAutomix.value = prefs.getBoolean("pc_automix_enabled", false)\n        motionEnabled.value = prefs.getBoolean("motion_enabled", true)\n        motionAurora.value = prefs.getBoolean("motion_aurora", false)\n')
+     '        pcAutomix.value = prefs.getBoolean("pc_automix_enabled", false)\n        motionEnabled.value = prefs.getBoolean("motion_enabled", true)\n        motionAurora.value = prefs.getBoolean("motion_aurora", false)\n        lockSeekFx.value = prefs.getString("lock_seek_fx", "BOTH") ?: "BOTH"\n')
 edit(st, "    fun setPcAutomix(value: Boolean) {",
      '''    fun setMotionEnabled(value: Boolean) {
         motionEnabled.value = value
@@ -36,6 +36,11 @@ edit(st, "    fun setPcAutomix(value: Boolean) {",
     fun setMotionAurora(value: Boolean) {
         motionAurora.value = value
         prefs.edit().putBoolean("motion_aurora", value).apply()
+    }
+
+    fun setLockSeekFx(value: String) {
+        lockSeekFx.value = value
+        prefs.edit().putString("lock_seek_fx", value).apply()
     }
 
     fun setPcAutomix(value: Boolean) {''')
@@ -129,6 +134,58 @@ edit(sheet, "            val pcTitle = stringResource(R.string.pc_automix)\n", '
                     trailing = { IosSwitch(checked = aurora, onCheckedChange = AppSettings::setMotionAurora) },
                     onClick = { AppSettings.setMotionAurora(!aurora) },
                 )
+                val seekFx by AppSettings.lockSeekFx.collectAsStateWithLifecycle()
+                val seekOptions = listOf(
+                    "BOTH" to "Vệt sáng + Sóng cực quang",
+                    "SWEEP" to "Vệt sáng (nâng cấp)",
+                    "AURORA" to "Sóng cực quang",
+                    "NONE" to "Tắt",
+                )
+                var seekMenu by remember { mutableStateOf(false) }
+                androidx.compose.foundation.layout.Box {
+                    SettingsRow(
+                        icon = SfIcons.Waves,
+                        title = "Hiệu ứng thanh tua màn khóa",
+                        subtitle = seekOptions.firstOrNull { it.first == seekFx }?.second ?: "Vệt sáng + Sóng cực quang",
+                        trailing = {},
+                        onClick = { seekMenu = true },
+                    )
+                    androidx.compose.material3.DropdownMenu(expanded = seekMenu, onDismissRequest = { seekMenu = false }) {
+                        seekOptions.forEach { (id, label) ->
+                            androidx.compose.material3.DropdownMenuItem(
+                                text = { androidx.compose.material3.Text((if (seekFx == id) "✓ " else "   ") + label) },
+                                onClick = { AppSettings.setLockSeekFx(id); seekMenu = false },
+                            )
+                        }
+                    }
+                }
+                val trackFxName by AppSettings.lockScreenTrackFx.collectAsStateWithLifecycle()
+                val trackFxOptions = listOf(
+                    "FLIP" to "Lật ngang",
+                    "FLIP_V" to "Lật dọc",
+                    "SLIDE" to "Trượt",
+                    "ZOOM" to "Phóng to",
+                    "VINYL" to "Đĩa than",
+                    "NONE" to "Không",
+                )
+                var trackFxMenu by remember { mutableStateOf(false) }
+                androidx.compose.foundation.layout.Box {
+                    SettingsRow(
+                        icon = SfIcons.AutoAwesome,
+                        title = "Hiệu ứng chuyển bài màn khóa",
+                        subtitle = trackFxOptions.firstOrNull { it.first == trackFxName }?.second ?: "Lật ngang",
+                        trailing = {},
+                        onClick = { trackFxMenu = true },
+                    )
+                    androidx.compose.material3.DropdownMenu(expanded = trackFxMenu, onDismissRequest = { trackFxMenu = false }) {
+                        trackFxOptions.forEach { (id, label) ->
+                            androidx.compose.material3.DropdownMenuItem(
+                                text = { androidx.compose.material3.Text((if (trackFxName == id) "✓ " else "   ") + label) },
+                                onClick = { AppSettings.setLockScreenTrackFx(id); trackFxMenu = false },
+                            )
+                        }
+                    }
+                }
             }
             val pcTitle = stringResource(R.string.pc_automix)
 ''')
@@ -154,37 +211,19 @@ s = s[:a] + """com.music.bitchord.ui.motion.LocalAgentButton.current?.let { agen
 home.write_text(s, encoding="utf8")
 print("v113: ok")
 
-# Màn khoá: gộp hai viên nhỏ thành MỘT viên thuốc chia đôi, viền cực quang chung nhịp.
+# Màn khoá: gộp hai viên nhỏ thành MỘT viên thuốc chia đôi, kính Liquid Glass gọn sạch (không viền cực quang).
 dock = APP / "lockscreen/LockV3.kt"
 if dock.exists():
     s = dock.read_text(encoding="utf8")
     a = s.index("    Row(\n        Modifier.fillMaxWidth().padding(top = 14.dp),")
     b = s.index("/** Chạm để chạy")
-    s = s[:a] + '''    val phase = com.music.bitchord.ui.motion.rememberAuroraPhase()
-    val capsule = androidx.compose.foundation.shape.RoundedCornerShape(50)
+    s = s[:a] + '''    val capsule = androidx.compose.foundation.shape.RoundedCornerShape(50)
     Box(Modifier.fillMaxWidth().padding(top = 14.dp), contentAlignment = androidx.compose.ui.Alignment.Center) {
-        Box(
-            Modifier.drawWithContent {
-                drawContent()
-                val shift = phase.value * size.width * 2f
-                drawRoundRect(
-                    androidx.compose.ui.graphics.Brush.linearGradient(
-                        com.music.bitchord.ui.motion.AuroraColors,
-                        androidx.compose.ui.geometry.Offset(shift, 0f),
-                        androidx.compose.ui.geometry.Offset(shift + size.width, size.height),
-                        androidx.compose.ui.graphics.TileMode.Repeated,
-                    ),
-                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(size.height / 2f),
-                    style = androidx.compose.ui.graphics.drawscope.Stroke(1.5.dp.toPx()),
-                )
-            },
-        ) {
-            GlassSurface(glass = glass, shape = capsule, tint = 0.10f, showCover = false, modifier = Modifier.size(145.dp, 40.dp)) {
-                Row(Modifier.size(145.dp, 40.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                    DockButton(glass, LockOptions.left, torchOn, ::run) { LockOptions.left = it; LockOptions.save(c) }
-                    Box(Modifier.size(1.dp, 22.dp).background(Color.White.copy(alpha = 0.35f)))
-                    DockButton(glass, LockOptions.right, torchOn, ::run) { LockOptions.right = it; LockOptions.save(c) }
-                }
+        GlassSurface(glass = glass, shape = capsule, tint = 0.10f, showCover = false, modifier = Modifier.size(145.dp, 40.dp)) {
+            Row(Modifier.size(145.dp, 40.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                DockButton(glass, LockOptions.left, torchOn, ::run) { LockOptions.left = it; LockOptions.save(c) }
+                Box(Modifier.size(1.dp, 22.dp).background(Color.White.copy(alpha = 0.28f)))
+                DockButton(glass, LockOptions.right, torchOn, ::run) { LockOptions.right = it; LockOptions.save(c) }
             }
         }
     }
@@ -199,7 +238,6 @@ if dock.exists():
     inner = "".join(l[4:] + "\n" for l in s[head.end():end].split("\n"))
     s = s[:head.start()] + inner + s[end + len("\n        }\n"):]
     dock.write_text(s, encoding="utf8")
-    add_import(dock, "androidx.compose.ui.draw.drawWithContent")
     print("v113 dock: ok")
 
 # Màn khoá: kính bớt đục, thẻ và nút cùng theo thanh chỉnh "trong suốt ↔ đậm".
@@ -240,65 +278,136 @@ if act.exists():
     s = s.replace("tween(durationMillis = 560, easing = FastOutSlowInEasing)",
                   "tween(durationMillis = if (trackFx == TrackFx.VINYL) 1100 else 560, easing = FastOutSlowInEasing)")
     act.write_text(s, encoding="utf8")
-    for f in ("values/strings.xml", "values-vi/strings.xml"):
+    for f, label in (("values/strings.xml", "Vinyl"), ("values-vi/strings.xml", "Đĩa than")):
         x = pathlib.Path("app/src/main/res") / f
         t = x.read_text(encoding="utf8")
         if 'name="lock_fx_vinyl"' not in t:
-            x.write_text(t.replace("</resources>", '    <string name="lock_fx_vinyl">Đĩa than</string>\n</resources>'), encoding="utf8")
+            x.write_text(t.replace("</resources>", f'    <string name="lock_fx_vinyl">{label}</string>\n</resources>'), encoding="utf8")
     print("v113 đĩa than: ok")
 
-# Thanh nhạc màn khoá: thay vệt sáng bằng sóng cực quang khi chuyển bài và 10 giây cuối.
+# Thanh nhạc màn khoá: kết hợp vệt sáng cũ (nâng cấp) + sóng cực quang mượt, chỉnh được trong Cài đặt.
 plus = APP / "lockscreen/LockPlus.kt"
 if plus.exists():
     s = plus.read_text(encoding="utf8")
     mark = "/** Light sweep over the seek bar"
     if s.count(mark) != 1:
         sys.exit("::error::v113: không thấy hiệu ứng thanh nhạc cũ")
-    s = s[:s.index(mark)] + '''/** Sóng cực quang bùng ra từ đầu thanh khi đổi bài, lặp lại trong 10 giây cuối. */
+    s = s[:s.index(mark)] + '''/** Hiệu ứng thanh tua màn khoá: vệt sáng (nâng cấp) và/hoặc sóng cực quang mượt khi đổi bài & 10 giây cuối. */
 internal fun Modifier.lockMixSweep(title: String, positionMs: Long, durationMs: Long): Modifier = composed {
+    val mode by com.music.bitchord.data.settings.AppSettings.lockSeekFx.collectAsState()
+    if (mode == "NONE") return@composed Modifier
     val burst = remember { Animatable(1f) }
+    val sweep = remember { Animatable(1f) }
+    val wavePath = remember { androidx.compose.ui.graphics.Path() }
     val nearEnd = durationMs > 0L && durationMs - positionMs in 1L..10_000L
-    LaunchedEffect(title, nearEnd) {
+    val showWave = mode == "AURORA" || mode == "BOTH"
+    val showSweep = mode == "SWEEP" || mode == "BOTH"
+    LaunchedEffect(title, nearEnd, mode) {
         do {
             burst.snapTo(0f)
-            burst.animateTo(1f, tween(1800, easing = LinearEasing))
+            sweep.snapTo(0f)
+            kotlinx.coroutines.coroutineScope {
+                if (showWave) launch { burst.animateTo(1f, tween(1850, easing = LinearEasing)) }
+                if (showSweep) launch { sweep.animateTo(1f, tween(1450, easing = FastOutSlowInEasing)) }
+            }
         } while (nearEnd)
     }
     drawWithContent {
         drawContent()
-        val v = burst.value
-        if (v < 1f) {
-            // thanh tua nằm giữa hai mốc thời gian
-            val left = size.width * 0.16f
-            val width = size.width - left * 2f
-            val mid = size.height / 2f
-            val head = left + width * (1f - (1f - v) * (1f - v))
-            val fade = if (v < 0.7f) 1f else (1f - v) / 0.3f
+        val left = size.width * 0.16f
+        val width = size.width - left * 2f
+        val mid = size.height / 2f
+
+        // 1) Vệt sáng cũ được nâng cấp: dải hào quang mềm + lõi sáng mảnh sắc nét.
+        if (showSweep && sweep.value < 1f) {
+            val sv = sweep.value
+            val sFade = if (sv < 0.15f) sv / 0.15f else if (sv > 0.80f) (1f - sv) / 0.20f else 1f
+            val wideHalf = width * 0.24f
+            val coreHalf = width * 0.08f
+            val sx = left - wideHalf + (width + wideHalf * 2f) * sv
+            // Hào quang rộng mượt
+            drawRect(
+                Brush.horizontalGradient(
+                    listOf(
+                        Color.Transparent,
+                        Color(0xFFA8E6FF).copy(alpha = 0.22f * sFade),
+                        Color.White.copy(alpha = 0.44f * sFade),
+                        Color(0xFFD6B4FF).copy(alpha = 0.22f * sFade),
+                        Color.Transparent,
+                    ),
+                    startX = sx - wideHalf,
+                    endX = sx + wideHalf,
+                ),
+                topLeft = Offset(left, size.height * 0.18f),
+                size = androidx.compose.ui.geometry.Size(width, size.height * 0.64f),
+            )
+            // Lõi sáng mảnh sắc nét
+            drawRect(
+                Brush.horizontalGradient(
+                    listOf(Color.Transparent, Color.White.copy(alpha = 0.82f * sFade), Color.Transparent),
+                    startX = sx - coreHalf,
+                    endX = sx + coreHalf,
+                ),
+                topLeft = Offset(left, size.height * 0.34f),
+                size = androidx.compose.ui.geometry.Size(width, size.height * 0.32f),
+            )
+        }
+
+        // 2) Sóng cực quang nâng cấp: 3 lớp lụa + tái sử dụng Path để không tạo rác bộ nhớ.
+        if (showWave && burst.value < 1f) {
+            val v = burst.value
+            val eased = 1f - (1f - v) * (1f - v) * (1f - v)
+            val head = left + width * eased
+            val fade = if (v < 0.12f) v / 0.12f else if (v > 0.68f) (1f - v) / 0.32f else 1f
             val colors = com.music.bitchord.ui.motion.AuroraColors
             val brush = Brush.horizontalGradient(colors, startX = left, endX = left + width)
+            val strokePx = 2.dp.toPx()
+            val glowStrokePx = 5.dp.toPx()
             for (wave in 0..2) {
-                val path = androidx.compose.ui.graphics.Path()
+                wavePath.reset()
                 var x = left
-                path.moveTo(x, mid)
+                wavePath.moveTo(x, mid)
+                val step = 5f
+                val wavelength = 9.dp.toPx() + wave * 5.dp.toPx()
+                val amp = (11f - wave * 2.8f).dp.toPx()
                 while (x < head) {
-                    x = minOf(x + 6f, head)
-                    // cao nhất ngay sau đầu sóng, hai đầu áp sát thanh
-                    val tail = ((head - x) / (width * 0.45f)).coerceIn(0f, 1f)
+                    x = minOf(x + step, head)
+                    val tail = ((head - x) / (width * 0.48f)).coerceIn(0f, 1f)
                     val swell = kotlin.math.sin(tail * Math.PI.toFloat())
-                    val y = mid + kotlin.math.sin(x / (9.dp.toPx() + wave * 5.dp.toPx()) - v * 22f + wave * 2f) *
-                        swell * (11 - wave * 3).dp.toPx()
-                    path.lineTo(x, y)
+                    val y = mid + kotlin.math.sin(x / wavelength - v * 20f + wave * 1.9f) * swell * amp
+                    wavePath.lineTo(x, y)
                 }
-                drawPath(path, brush, alpha = fade * (1f - wave * 0.25f), style = androidx.compose.ui.graphics.drawscope.Stroke(2.dp.toPx()))
+                if (wave == 0) {
+                    drawPath(
+                        wavePath, brush,
+                        alpha = fade * 0.28f,
+                        style = androidx.compose.ui.graphics.drawscope.Stroke(glowStrokePx, cap = androidx.compose.ui.graphics.StrokeCap.Round),
+                    )
+                }
+                drawPath(
+                    wavePath, brush,
+                    alpha = fade * (0.95f - wave * 0.24f),
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(strokePx * (1f - wave * 0.18f), cap = androidx.compose.ui.graphics.StrokeCap.Round),
+                )
             }
             val centre = Offset(head, mid)
-            drawCircle(Brush.radialGradient(listOf(Color.White.copy(alpha = 0.9f * fade), Color.Transparent), centre, 14.dp.toPx()), 14.dp.toPx(), centre)
-            for (spark in 0..5) {
-                val angle = spark * 1.047f + v * 6f
-                val reach = (8f + 14f * ((v * 3f + spark * 0.17f) % 1f)).dp.toPx()
+            // Quầng sao chổi hai lớp
+            drawCircle(
+                Brush.radialGradient(listOf(colors[1].copy(alpha = 0.55f * fade), Color.Transparent), centre, 18.dp.toPx()),
+                18.dp.toPx(), centre,
+            )
+            drawCircle(
+                Brush.radialGradient(listOf(Color.White.copy(alpha = 0.95f * fade), Color.Transparent), centre, 8.dp.toPx()),
+                8.dp.toPx(), centre,
+            )
+            for (spark in 0..6) {
+                val angle = spark * 0.8976f + v * 5.2f
+                val reach = (7f + 15f * ((v * 2.8f + spark * 0.14f) % 1f)).dp.toPx()
+                val r = (1.1f + 0.9f * ((spark % 3) / 2f)).dp.toPx()
                 drawCircle(
-                    colors[spark % 4], 1.6f.dp.toPx(),
-                    Offset(head + kotlin.math.cos(angle) * reach, mid + kotlin.math.sin(angle) * reach), alpha = fade,
+                    colors[spark % colors.size], r,
+                    Offset(head + kotlin.math.cos(angle) * reach, mid + kotlin.math.sin(angle) * reach),
+                    alpha = fade * (0.6f + 0.4f * (1f - v)),
                 )
             }
         }
@@ -306,4 +415,5 @@ internal fun Modifier.lockMixSweep(title: String, positionMs: Long, durationMs: 
 }
 '''
     plus.write_text(s, encoding="utf8")
+    add_import(plus, "kotlinx.coroutines.launch")
     print("v113 sóng thanh nhạc: ok")
