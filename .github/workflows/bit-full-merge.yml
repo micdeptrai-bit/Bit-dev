@@ -5467,6 +5467,15 @@ jobs:
 
       - name: Giáng Sinh (thanh trượt, hiệu ứng màn khoá, ghim đồng hồ)
         run: python3 extras/xmas/apply.py
+      - name: Nam Moi
+        run: python3 extras/newyear/apply.py
+      - name: Eclipse toggle and avatar lift
+        run: python3 extras/fx/apply.py
+      - name: Lyrics close and shuffle button
+        run: python3 extras/lockplus/apply.py
+
+      - name: Motion và trợ lý AI
+        run: python3 extras/v113/apply.py
 
       - name: Pick a build number newer than every existing release
         shell: bash
@@ -5760,5 +5769,5 @@ jobs:
           gh release delete "v${VER}" --cleanup-tag --yes || true
           gh release create "v${VER}" "Bit-v${VER}_arm64-v8a.apk" \
             --target "$GITHUB_SHA" --latest --title "Bit Dev v${VER}" \
-            --notes "Build #${{ github.run_number }}: bản gộp. Gồm: chỉnh tay điểm mix từng cặp bài, Automix không đổi tốc độ, tách giọng + nối vào mix (giọng bài cũ ra trước, giọng bài mới vào sau), dịch lời bằng Gemini với prompt xưng hô chuẩn, màn khoá Liquid Glass v2 (nếu bật), Canvas, AI DJ và engine native của bản all-in-one. Cùng app, cài đè lên bản cũ, giữ nguyên dữ liệu."
+            --notes-file CAPNHAT.md
           echo "Đã đăng lên Releases: v${VER}" >> "$GITHUB_STEP_SUMMARY"
